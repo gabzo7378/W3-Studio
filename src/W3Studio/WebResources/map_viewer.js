@@ -175,6 +175,68 @@
     }
   }
 
+  function computeMinimapFrustumCorners() {
+    if (!viewer || !viewer.map || !viewer.map.worldScene || !canvas) return null;
+    let cam = viewer.map.worldScene.camera;
+    if (!cam || !cam.viewProjectionMatrix) return null;
+    let invVP = invertMat4(cam.viewProjectionMatrix);
+    if (!invVP) return null;
+
+    let w = Math.max(100, canvas.clientWidth || canvas.width || 800);
+    let h = Math.max(100, canvas.clientHeight || canvas.height || 600);
+    let planeZ = cameraState.target[2] || 0;
+    let maxReach = Math.max(1200, Math.min(18000, cameraState.distance * 2.45));
+
+    let screenCorners = [
+      [0, 0],
+      [w, 0],
+      [w, h],
+      [0, h]
+    ];
+
+    let result = [];
+    for (let i = 0; i < 4; i++) {
+      let sx = screenCorners[i][0];
+      let sy = screenCorners[i][1];
+      let ndcX = (sx / w) * 2 - 1;
+      let ndcY = 1 - (sy / h) * 2;
+      let p0 = unprojectNdc(invVP, ndcX, ndcY, -1);
+      let p1 = unprojectNdc(invVP, ndcX, ndcY, 1);
+      let dx = p1[0] - p0[0];
+      let dy = p1[1] - p0[1];
+      let dz = p1[2] - p0[2];
+      let len = Math.hypot(dx, dy, dz) || 1;
+      dx /= len; dy /= len; dz /= len;
+
+      let wx, wy;
+      if (dz < -0.04) {
+        let t = Math.min(maxReach, Math.max(50, (planeZ - p0[2]) / dz));
+        wx = p0[0] + dx * t;
+        wy = p0[1] + dy * t;
+      } else {
+        wx = p0[0] + dx * maxReach;
+        wy = p0[1] + dy * maxReach;
+      }
+      result.push(wx, wy);
+    }
+    return result;
+  }
+
+  function notifyCameraViewChanged() {
+    let corners = computeMinimapFrustumCorners();
+    let deg = Math.round((((cameraState.horizontalAngle * 180) / Math.PI) + 90 + 360) % 360);
+    let aoa = Math.round(270 + ((cameraState.verticalAngle * 180) / Math.PI));
+    postMsg({
+      type: 'camera_view_changed',
+      targetX: cameraState.target[0],
+      targetY: cameraState.target[1],
+      distance: Math.round(cameraState.distance),
+      angleDeg: deg,
+      aoaDeg: aoa,
+      corners: corners || []
+    });
+  }
+
   function updateCamera() {
     if (!viewer || !viewer.map || !viewer.map.worldScene) return;
 
@@ -189,6 +251,7 @@
     let z = d * Math.cos(phi) + cameraState.target[2];
 
     scene.camera.moveToAndFace([x, y, z], cameraState.target, [0, 0, 1]);
+    notifyCameraViewChanged();
   }
 
   function resizeCanvas() {
@@ -2485,6 +2548,23 @@
         clearMap();
       } else if (data.action === 'reset_camera') {
         resetCamera();
+      } else if (data.action === 'pan_camera_to') {
+        if (typeof data.x === 'number' && typeof data.y === 'number') {
+          cameraState.target[0] = data.x;
+          cameraState.target[1] = data.y;
+          if (viewer && viewer.map && typeof viewer.map.heightAt === 'function') {
+            cameraState.target[2] = viewer.map.heightAt(data.x, data.y);
+          }
+          updateCamera();
+        }
+      } else if (data.action === 'set_camera_params') {
+        if (typeof data.distance === 'number') {
+          cameraState.distance = Math.max(300, Math.min(18000, data.distance));
+        }
+        if (typeof data.angleDeg === 'number') {
+          cameraState.horizontalAngle = ((data.angleDeg - 90) * Math.PI) / 180;
+        }
+        updateCamera();
       } else if (data.action === 'set_lighting') {
         if (typeof window.setW3LightingPreset === 'function') {
           window.setW3LightingPreset(data.preset);

@@ -60,8 +60,9 @@ public class WorldMapViewport : FrameworkElement
     public event Action<float, float, float, int>? CursorMovedOnMap;
     public event Action<object?>? SelectionChanged;
     public event Action? CameraChanged;
+    public event Action? MinimapUpdated;
 
-    public BitmapSource? MinimapBitmap => ShowDoodads ? _minimapWithTreesBitmap : _cleanMinimapBitmap;
+    public BitmapSource? MinimapBitmap => _minimapWithTreesBitmap ?? _cleanMinimapBitmap;
 
     public int CameraDistance
     {
@@ -92,6 +93,11 @@ public class WorldMapViewport : FrameworkElement
     public void MarkViewportDirty()
     {
         _viewportDirty = true;
+        if (_project != null)
+        {
+            BuildSidebarMinimapBitmaps(_project);
+            MinimapUpdated?.Invoke();
+        }
         InvalidateVisual();
     }
 
@@ -984,72 +990,23 @@ public class WorldMapViewport : FrameworkElement
 
     private void BuildSidebarMinimapBitmaps(MapProject project)
     {
-        const int bmpSize = 256;
-        var pixels = new byte[bmpSize * bmpSize * 4];
+        const int bmpSize = MinimapRenderService.MinimapSize;
 
-        var t = project.Terrain;
-        var tgaPixels = DecodeTgaIfAvailable(t.MinimapTgaBytes, out var tgaW, out var tgaH);
-        var gw = Math.Max(2, t.GridWidth);
-        var gh = Math.Max(2, t.GridHeight);
+        var cleanPixels = MinimapRenderService.BuildTerrainBasePixels256(project, showDoodads: false);
+        _cleanMinimapBitmap ??= new WriteableBitmap(bmpSize, bmpSize, 96, 96, PixelFormats.Bgra32, null);
+        _cleanMinimapBitmap.WritePixels(new Int32Rect(0, 0, bmpSize, bmpSize), cleanPixels, bmpSize * 4, 0);
 
-        for (var py = 0; py < bmpSize; py++)
-        {
-            var vNorm = 1.0 - (py / (double)(bmpSize - 1));
-            var gy = (int)Math.Clamp(vNorm * (gh - 1), 0, gh - 1);
+        var fullPixels = MinimapRenderService.BuildMinimapPixels256(
+            project,
+            _baseDataService,
+            _blpIconService,
+            showDoodads: ShowDoodads,
+            showUnits: ShowUnits,
+            showNeutralBuildings: ShowNeutralBuildingIcons,
+            showCreepCamps: ShowCreepCampIcons);
 
-            for (var px = 0; px < bmpSize; px++)
-            {
-                var uNorm = px / (double)(bmpSize - 1);
-                var gx = (int)Math.Clamp(uNorm * (gw - 1), 0, gw - 1);
-
-                byte r = 46, g = 88, b = 42;
-                if (tgaPixels != null && tgaW > 0 && tgaH > 0)
-                {
-                    var tx = (int)Math.Clamp(uNorm * (tgaW - 1), 0, tgaW - 1);
-                    var ty = (int)Math.Clamp((1.0 - vNorm) * (tgaH - 1), 0, tgaH - 1);
-                    var tIdx = ((ty * tgaW) + tx) * 4;
-                    if (tIdx + 3 < tgaPixels.Length)
-                    {
-                        b = tgaPixels[tIdx];
-                        g = tgaPixels[tIdx + 1];
-                        r = tgaPixels[tIdx + 2];
-                    }
-                }
-                else if (t.TextureIndices != null)
-                {
-                    var texIdx = t.TextureIndices[gx, gy];
-                    var raw = texIdx < t.GroundTiles.Count ? t.GroundTiles[texIdx] : string.Empty;
-                    GetFallbackTileColor(raw, texIdx, t.Tileset, out r, out g, out b);
-                }
-
-                var outIdx = ((py * bmpSize) + px) * 4;
-                pixels[outIdx] = b;
-                pixels[outIdx + 1] = g;
-                pixels[outIdx + 2] = r;
-                pixels[outIdx + 3] = 255;
-            }
-        }
-
-        _cleanMinimapBitmap = new WriteableBitmap(bmpSize, bmpSize, 96, 96, PixelFormats.Bgra32, null);
-        _cleanMinimapBitmap.WritePixels(new Int32Rect(0, 0, bmpSize, bmpSize), pixels, bmpSize * 4, 0);
-
-        var treePixels = (byte[])pixels.Clone();
-        foreach (var d in project.PlacedDoodads)
-        {
-            if (!d.IsTree) continue;
-            var u = (d.X - t.OffsetX) / t.WorldWidth;
-            var v = (d.Y - t.OffsetY) / t.WorldHeight;
-            if (u < 0 || u > 1 || v < 0 || v > 1) continue;
-            var cx = (int)(u * (bmpSize - 1));
-            var cy = (int)((1.0 - v) * (bmpSize - 1));
-            var idx = ((cy * bmpSize) + cx) * 4;
-            treePixels[idx] = 18;
-            treePixels[idx + 1] = 88;
-            treePixels[idx + 2] = 16;
-        }
-
-        _minimapWithTreesBitmap = new WriteableBitmap(bmpSize, bmpSize, 96, 96, PixelFormats.Bgra32, null);
-        _minimapWithTreesBitmap.WritePixels(new Int32Rect(0, 0, bmpSize, bmpSize), treePixels, bmpSize * 4, 0);
+        _minimapWithTreesBitmap ??= new WriteableBitmap(bmpSize, bmpSize, 96, 96, PixelFormats.Bgra32, null);
+        _minimapWithTreesBitmap.WritePixels(new Int32Rect(0, 0, bmpSize, bmpSize), fullPixels, bmpSize * 4, 0);
     }
 
     private static float FastOrganicNoise(int x, int y)

@@ -250,20 +250,22 @@
                         </StackPanel>
                     </Border>
 
-                    <!-- MINIMAPA INTERACTIVO EN VIVO (Con rectángulo blanco de cámara) -->
+                    <!-- MINIMAPA INTERACTIVO EN VIVO (Con trapecio amarillo de cámara 3D estilo World Editor) -->
                     <Border Grid.Row="1" Background="{DynamicResource Win10PanelBg}" BorderBrush="{DynamicResource Win10Border}" BorderThickness="0,1,0,1" Padding="6">
-                        <Border Width="200" Height="200" Background="#242424" BorderBrush="{DynamicResource Win10Border}" BorderThickness="1"
+                        <Border Width="200" Height="200" Background="#0C1018" BorderBrush="{DynamicResource Win10Border}" BorderThickness="1"
+                                Cursor="Cross"
                                 MouseLeftButtonDown="MinimapBox_MouseDown"
-                                MouseMove="MinimapBox_MouseMove">
+                                MouseMove="MinimapBox_MouseMove"
+                                MouseWheel="MinimapBox_MouseWheel">
                             <Grid Width="198" Height="198" ClipToBounds="True">
-                                <Image x:Name="ImgSidebarMinimap" Stretch="Fill" RenderOptions.BitmapScalingMode="HighQuality"/>
+                                <Image x:Name="ImgSidebarMinimap" Stretch="Fill" RenderOptions.BitmapScalingMode="NearestNeighbor"/>
                                 <Canvas x:Name="CanvasMinimapOverlay" Width="198" Height="198" IsHitTestVisible="False">
-                                    <Rectangle x:Name="RectMinimapCamera"
-                                               Stroke="White"
-                                               StrokeThickness="1.5"
-                                               Fill="#18FFFFFF"
-                                               Width="60" Height="60"
-                                               Canvas.Left="69" Canvas.Top="69"/>
+                                    <Polygon x:Name="PolyMinimapCamera"
+                                             Stroke="#FFF200"
+                                             StrokeThickness="1.35"
+                                             StrokeLineJoin="Round"
+                                             Fill="#12FFF200"
+                                             Points="62,60 136,60 124,136 74,136"/>
                                 </Canvas>
                             </Grid>
                         </Border>
@@ -293,9 +295,9 @@
                                     <ColumnDefinition Width="20"/>
                                 </Grid.ColumnDefinitions>
                                 <TextBlock Grid.Column="0" Text="Rotate:" VerticalAlignment="Center" FontSize="11.5"/>
-                                <TextBox Grid.Column="1" Text="270" Style="{StaticResource Win10TextBox}" IsReadOnly="True" HorizontalContentAlignment="Right" Margin="0,0,2,0"/>
-                                <Button Grid.Column="2" Content="◄" Style="{StaticResource Win10ClassicButton}" Padding="0" FontSize="9" Click="BtnResetMapCamera_Click"/>
-                                <Button Grid.Column="3" Content="►" Style="{StaticResource Win10ClassicButton}" Padding="0" FontSize="9" Click="BtnResetMapCamera_Click"/>
+                                <TextBox Grid.Column="1" x:Name="TxtSidebarRotate" Text="90" Style="{StaticResource Win10TextBox}" IsReadOnly="True" HorizontalContentAlignment="Right" Margin="0,0,2,0"/>
+                                <Button Grid.Column="2" Content="◄" Style="{StaticResource Win10ClassicButton}" Padding="0" FontSize="9" Click="BtnRotateDec_Click"/>
+                                <Button Grid.Column="3" Content="►" Style="{StaticResource Win10ClassicButton}" Padding="0" FontSize="9" Click="BtnRotateInc_Click"/>
                             </Grid>
 
                             <Grid Margin="0,1">

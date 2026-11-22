@@ -238,15 +238,15 @@ public class MapRoundtripAndScriptsTests : IDisposable
     }
 
     [Fact]
-    public void GenerateShadowMapShd_DoesNotBakeBuildingsOrBlockers_AndCastsProportionalTreeShadows()
+    public void EnsureAndCleanShadowMapShd_NeverSimulatesShadows_PreservesOfficialShd_AndCleansLegacySyntheticDisks()
     {
-        var mapPath = Path.Combine(_tempDir, "shadow_audit.w3m");
+        var mapPath = Path.Combine(_tempDir, "shadows_authentic.w3m");
         var baseData = new WarcraftBaseDataService();
         MapShadowAndMinimapService.CreateBlankMap(new NewMapCreationOptions
         {
             FilePath = mapPath,
-            CellsWidth = 32,
-            CellsHeight = 32,
+            CellsWidth = 64,
+            CellsHeight = 64,
             TilesetChar = 'L',
             BaseCliffLayer = 2
         }, baseData);
@@ -256,52 +256,114 @@ public class MapRoundtripAndScriptsTests : IDisposable
         project.PlacedUnits.Clear();
         project.PlacedDoodads.Clear();
 
-        // 1. Gold Mine + Town Hall + Scout Tower: must NEVER bake static shadows into war3map.shd
         project.PlacedUnits.Add(new W3PlacedUnit { Rawcode = "ngol", CreationNumber = 1, PlayerId = 15, X = -512f, Y = -512f, IsBuilding = true, Scale = 1f });
         project.PlacedUnits.Add(new W3PlacedUnit { Rawcode = "htow", CreationNumber = 2, PlayerId = 0, X = 0f, Y = -512f, IsBuilding = true, Scale = 1f });
-        project.PlacedUnits.Add(new W3PlacedUnit { Rawcode = "hwtw", CreationNumber = 3, PlayerId = 0, X = 512f, Y = -512f, IsBuilding = true, Scale = 1f });
+        project.PlacedDoodads.Add(new W3PlacedDoodad { Rawcode = "LTlt", CreationNumber = 12, X = 512f, Y = 512f, IsDestructible = true, Life = 100, Scale = 1f });
 
-        // 2. Invisible Pathing Blocker & Dead Tree: must NOT bake shadows into war3map.shd
-        project.PlacedDoodads.Add(new W3PlacedDoodad { Rawcode = "YTpb", CreationNumber = 10, X = -512f, Y = 512f, IsDestructible = true, Life = 100, Scale = 1f });
-        project.PlacedDoodads.Add(new W3PlacedDoodad { Rawcode = "LTlt", CreationNumber = 11, X = 0f, Y = 512f, IsDestructible = true, Life = 0, Scale = 1f });
-
-        // 3. Living Tree: MUST cast a compact, proportional shadow (not an oversized blob)
-        var livingTree = new W3PlacedDoodad { Rawcode = "LTlt", CreationNumber = 12, X = 512f, Y = 512f, IsDestructible = true, Life = 100, Scale = 1f };
-        Assert.True(livingTree.IsTree);
-        project.PlacedDoodads.Add(livingTree);
-
-        var shd = MapShadowAndMinimapService.GenerateShadowMapShd(project);
+        // 1. GenerateShadowMapShd produces a 100% clean, unsimulated buffer (all 0x00)
+        var cleanShd = MapShadowAndMinimapService.GenerateShadowMapShd(project);
         int shdW = (project.Terrain.GridWidth - 1) * 4;
         int shdH = (project.Terrain.GridHeight - 1) * 4;
-        Assert.Equal(shdW * shdH, shd.Length);
+        Assert.Equal(shdW * shdH, cleanShd.Length);
+        Assert.All(cleanShd, b => Assert.Equal(0, b));
 
-        int CountShadowCells(float wx, float wy, int halfCells)
+        // 2. An authentic official war3map.shd (e.g. cliff shadow away from buildings/trees) is preserved intact on Save
+        var officialShd = new byte[shdW * shdH];
+        officialShd[20 * shdW + 20] = 0xFF;
+        officialShd[20 * shdW + 21] = 0xFF;
+        project.RawMpqFiles["war3map.shd"] = officialShd;
+        project.HasUnitDoodadEdits = true;
+        mpqService.SaveMap(project, mapPath);
+
+        var reloaded = mpqService.LoadMap(mapPath);
+        Assert.Equal(0xFF, reloaded.RawMpqFiles["war3map.shd"][20 * shdW + 20]);
+        Assert.Equal(0xFF, reloaded.RawMpqFiles["war3map.shd"][20 * shdW + 21]);
+
+        // 3. A legacy tainted war3map.shd (with solid 0xFF disks stamped at (u.X + 36, u.Y + 36) under buildings) is automatically healed to 0x00
+        var taintedShd = new byte[shdW * shdH];
+        void StampLegacyCircle(float wx, float wy, float rad)
         {
-            int cx = (int)MathF.Floor((wx - project.Terrain.OffsetX) / 32f);
-            int cy = (int)MathF.Floor((wy - project.Terrain.OffsetY) / 32f);
-            int count = 0;
-            for (int dy = -halfCells; dy <= halfCells; dy++)
+            for (int sy = 0; sy < shdH; sy++)
             {
-                for (int dx = -halfCells; dx <= halfCells; dx++)
+                float py = reloaded.Terrain.OffsetY + (sy + 0.5f) * 32f;
+                for (int sx = 0; sx < shdW; sx++)
                 {
-                    int sx = cx + dx;
-                    int sy = cy + dy;
-                    if (sx >= 0 && sx < shdW && sy >= 0 && sy < shdH && shd[sy * shdW + sx] != 0)
-                        count++;
+                    float px = reloaded.Terrain.OffsetX + (sx + 0.5f) * 32f;
+                    if ((px - wx) * (px - wx) + (py - wy) * (py - wy) <= rad * rad)
+                        taintedShd[sy * shdW + sx] = 0xFF;
                 }
             }
-            return count;
         }
+        StampLegacyCircle(-512f + 36f, -512f + 36f, 160f);
+        StampLegacyCircle(0f + 36f, -512f + 36f, 160f);
 
-        // Zero static shadow baked under Gold Mine, Town Hall, Tower, Pathing Blocker, and Dead Tree
-        Assert.Equal(0, CountShadowCells(-512f, -512f, 8));
-        Assert.Equal(0, CountShadowCells(0f, -512f, 8));
-        Assert.Equal(0, CountShadowCells(512f, -512f, 6));
-        Assert.Equal(0, CountShadowCells(-512f, 512f, 5));
-        Assert.Equal(0, CountShadowCells(0f, 512f, 5));
+        Assert.True(MapShadowAndMinimapService.IsSimulatedShdGeneratedByW3Studio(reloaded, taintedShd, shdW, shdH));
+        reloaded.RawMpqFiles["war3map.shd"] = taintedShd;
+        MapShadowAndMinimapService.EnsureAndCleanShadowMapShd(reloaded);
+        Assert.All(reloaded.RawMpqFiles["war3map.shd"], b => Assert.Equal(0, b));
+    }
 
-        // Living tree casts a compact proportional shadow (~4-12 subcells, never an oversized 40+ subcell blob)
-        int treeShadowCells = CountShadowCells(512f, 512f, 5);
-        Assert.InRange(treeShadowCells, 3, 16);
+    [Fact]
+    public void MinimapRenderService_ClustersCreepCamps_AndRendersDynamicGoldMinesNeutralBuildingsAndStartLocations()
+    {
+        var mapPath = Path.Combine(_tempDir, "minimap_dynamic.w3m");
+        var baseData = new WarcraftBaseDataService();
+        MapShadowAndMinimapService.CreateBlankMap(new NewMapCreationOptions
+        {
+            FilePath = mapPath,
+            CellsWidth = 64,
+            CellsHeight = 64,
+            TilesetChar = 'L',
+            BaseCliffLayer = 2
+        }, baseData);
+
+        var mpqService = new MapMpqService(baseData);
+        var project = mpqService.LoadMap(mapPath);
+        project.PlacedUnits.Clear();
+
+        var baseTerrainPixels = MinimapRenderService.BuildMinimapPixels256(
+            project, baseData, null, showDoodads: true, showUnits: false, showNeutralBuildings: false, showCreepCamps: false);
+
+        // Add Gold Mine, Mercenary Camp (neutral building), Player 1 Red Start Location, Player 1 Barracks,
+        // and 3 distinct Creep Camps: Weak (lvl 4), Medium (lvl 14), Strong (lvl 25)
+        project.PlacedUnits.Add(new W3PlacedUnit { Rawcode = "ngol", CreationNumber = 1, PlayerId = 15, X = -1500f, Y = 1500f, IsBuilding = true });
+        project.PlacedUnits.Add(new W3PlacedUnit { Rawcode = "nmer", CreationNumber = 2, PlayerId = 15, X = 0f, Y = 0f, IsBuilding = true });
+        project.PlacedUnits.Add(new W3PlacedUnit { Rawcode = "sloc", CreationNumber = 3, PlayerId = 0, X = 1500f, Y = 1500f });
+        project.PlacedUnits.Add(new W3PlacedUnit { Rawcode = "hbar", CreationNumber = 4, PlayerId = 0, X = 1200f, Y = 1200f, IsBuilding = true });
+
+        // Weak camp (total level 6) near (-1500, -1500)
+        project.PlacedUnits.Add(new W3PlacedUnit { Rawcode = "ngno", CreationNumber = 10, PlayerId = 12, X = -1500f, Y = -1500f, Level = 3 });
+        project.PlacedUnits.Add(new W3PlacedUnit { Rawcode = "ngno", CreationNumber = 11, PlayerId = 12, X = -1420f, Y = -1480f, Level = 3 });
+
+        // Medium camp (total level 14) near (0, -1500)
+        project.PlacedUnits.Add(new W3PlacedUnit { Rawcode = "nogr", CreationNumber = 12, PlayerId = 12, X = 0f, Y = -1500f, Level = 7 });
+        project.PlacedUnits.Add(new W3PlacedUnit { Rawcode = "nogr", CreationNumber = 13, PlayerId = 12, X = 80f, Y = -1500f, Level = 7 });
+
+        // Strong camp (total level 24) near (1500, -1500)
+        project.PlacedUnits.Add(new W3PlacedUnit { Rawcode = "nrdr", CreationNumber = 14, PlayerId = 12, X = 1500f, Y = -1500f, Level = 12 });
+        project.PlacedUnits.Add(new W3PlacedUnit { Rawcode = "nrdr", CreationNumber = 15, PlayerId = 12, X = 1560f, Y = -1460f, Level = 12 });
+
+        var camps = MinimapRenderService.ComputeCreepCamps(project, baseData);
+        Assert.Equal(3, camps.Count);
+        Assert.Contains(camps, c => c.Strength == CreepCampStrength.Weak && c.TotalLevel == 6);
+        Assert.Contains(camps, c => c.Strength == CreepCampStrength.Medium && c.TotalLevel == 14);
+        Assert.Contains(camps, c => c.Strength == CreepCampStrength.Strong && c.TotalLevel == 24);
+
+        var overlayPixels = MinimapRenderService.BuildMinimapPixels256(
+            project, baseData, null, showDoodads: true, showUnits: true, showNeutralBuildings: true, showCreepCamps: true);
+
+        Assert.Equal(256 * 256 * 4, overlayPixels.Length);
+
+        int changedPixels = 0;
+        for (int i = 0; i < overlayPixels.Length; i += 4)
+        {
+            if (overlayPixels[i] != baseTerrainPixels[i] ||
+                overlayPixels[i + 1] != baseTerrainPixels[i + 1] ||
+                overlayPixels[i + 2] != baseTerrainPixels[i + 2])
+            {
+                changedPixels++;
+            }
+        }
+        Assert.True(changedPixels > 80, $"Expected dynamic minimap overlays to paint >80 pixels, got {changedPixels}");
     }
 }

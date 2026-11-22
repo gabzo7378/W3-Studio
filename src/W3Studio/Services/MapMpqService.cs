@@ -361,6 +361,7 @@ public class MapMpqService
 
         project.RawMpqFiles.TryGetValue("war3map.wpm", out var initialWpmBytes);
         PathingService.CaptureInitialSnapshots(project, initialWpmBytes, _baseDataService);
+        MapShadowAndMinimapService.EnsureAndCleanShadowMapShd(project);
 
         return project;
     }
@@ -2166,8 +2167,7 @@ public class MapMpqService
         {
             onProgress?.Invoke(56, "Sincronizando pathing del mapa (war3map.wpm)...");
             PathingService.SyncWpm(project, _baseDataService, _blpIconService);
-            onProgress?.Invoke(59, "Recalculando mapa de sombras estáticas (war3map.shd)...");
-            project.RawMpqFiles["war3map.shd"] = MapShadowAndMinimapService.GenerateShadowMapShd(project, _baseDataService, _blpIconService);
+            MapShadowAndMinimapService.EnsureAndCleanShadowMapShd(project);
             PathingService.CaptureInitialSnapshots(project, project.RawMpqFiles["war3map.wpm"], _baseDataService);
         }
 

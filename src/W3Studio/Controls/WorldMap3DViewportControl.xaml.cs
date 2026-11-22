@@ -45,6 +45,7 @@ public partial class WorldMap3DViewportControl : UserControl
     public event Action<int>? RegionDeleteRequested;
     public event Action<int>? CameraSelected;
     public event Action<int, float, float>? CameraTargetMoved;
+    public event Action<float, float, float, float, float[]>? CameraViewChanged;
     public event Action? PlacementCancelled;
     private TaskCompletionSource<W3MapCamera?>? _captureCameraTcs;
 
@@ -471,6 +472,25 @@ public partial class WorldMap3DViewportControl : UserControl
                 float ty = (float)root.GetProperty("targetY").GetDouble();
                 CameraTargetMoved?.Invoke(idx, tx, ty);
             }
+            else if (msgType == "camera_view_changed")
+            {
+                float tx = root.TryGetProperty("targetX", out var txP) ? (float)txP.GetDouble() : 0f;
+                float ty = root.TryGetProperty("targetY", out var tyP) ? (float)tyP.GetDouble() : 0f;
+                float dist = root.TryGetProperty("distance", out var dP) ? (float)dP.GetDouble() : 1650f;
+                float angleDeg = root.TryGetProperty("angleDeg", out var aP) ? (float)aP.GetDouble() : 90f;
+                var corners = Array.Empty<float>();
+                if (root.TryGetProperty("corners", out var cArr) && cArr.ValueKind == JsonValueKind.Array && cArr.GetArrayLength() >= 8)
+                {
+                    corners = new float[8];
+                    int k = 0;
+                    foreach (var el in cArr.EnumerateArray())
+                    {
+                        if (k >= 8) break;
+                        corners[k++] = (float)el.GetDouble();
+                    }
+                }
+                CameraViewChanged?.Invoke(tx, ty, dist, angleDeg, corners);
+            }
             else if (msgType == "entities_delete_request" && root.TryGetProperty("entities", out var delArr) && delArr.ValueKind == JsonValueKind.Array)
             {
                 var keys = new List<ViewportEntityKey>();
@@ -561,6 +581,20 @@ public partial class WorldMap3DViewportControl : UserControl
     {
         if (!_isEngineReady || WvMap.CoreWebView2 == null) return;
         var json = JsonSerializer.Serialize(new { action = "reset_camera" });
+        WvMap.CoreWebView2.PostWebMessageAsJson(json);
+    }
+
+    public void PanCameraTo(float worldX, float worldY)
+    {
+        if (!_isEngineReady || WvMap.CoreWebView2 == null) return;
+        var json = JsonSerializer.Serialize(new { action = "pan_camera_to", x = worldX, y = worldY });
+        WvMap.CoreWebView2.PostWebMessageAsJson(json);
+    }
+
+    public void SetCameraParams(float? distance = null, float? angleDeg = null)
+    {
+        if (!_isEngineReady || WvMap.CoreWebView2 == null) return;
+        var json = JsonSerializer.Serialize(new { action = "set_camera_params", distance, angleDeg });
         WvMap.CoreWebView2.PostWebMessageAsJson(json);
     }
 

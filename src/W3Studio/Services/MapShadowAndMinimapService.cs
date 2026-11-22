@@ -59,24 +59,10 @@ public static class MapShadowAndMinimapService
             new[] { "Idrt", "Idtr", "Idki", "Ibkb", "Irbk", "Isnw" }, new[] { "CIdi", "CIsn" })
     };
 
-    private static readonly HashSet<string> NonShadowedBlockerRawcodes = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "YTpb", "YTpc", "YTfb", "YTfc", "YTab", "YTac", "YTlb", "YTlc"
-    };
-
-    private static bool IsDisabledShadowValue(string? value)
-    {
-        if (string.IsNullOrWhiteSpace(value))
-            return true;
-        var trimmed = value.Trim();
-        return trimmed == "_" || trimmed == "0" || trimmed.Equals("none", StringComparison.OrdinalIgnoreCase);
-    }
-
     /// <summary>
-    /// Computes war3map.shd (4x4 subcells per tile) from terrain slopes, cliffs, and static shadow-casting doodads/trees.
-    /// Buildings (PlacedUnits, including Gold Mines) are intentionally NOT baked into war3map.shd: Warcraft III renders
-    /// building shadows dynamically via each building's 'ushb' (buildingShadow) texture so destroyed/collapsed buildings
-    /// never leave permanent black stains or oversized circles on the ground.
+    /// Creates an unsimulated, clean war3map.shd buffer (4x4 subcells per tile, initialized to 0x00)
+    /// matching World Editor's default blank shadow map when "Calculate Shadows and Save Map" has not been run.
+    /// Existing maps preserve their original war3map.shd via <see cref="EnsureAndCleanShadowMapShd"/>.
     /// </summary>
     public static byte[] GenerateShadowMapShd(
         MapProject project,
@@ -88,206 +74,115 @@ public static class MapShadowAndMinimapService
         int cellsH = Math.Max(1, t.GridHeight - 1);
         int shdW = cellsW * 4;
         int shdH = cellsH * 4;
-        var shadows = new byte[shdW * shdH];
-
-        if (t.GroundHeights == null)
-            return shadows;
-
-        float SampleTerrainZ(float wx, float wy)
-        {
-            float fx = Math.Clamp((wx - t.OffsetX) / 128f, 0f, t.GridWidth - 1.001f);
-            float fy = Math.Clamp((wy - t.OffsetY) / 128f, 0f, t.GridHeight - 1.001f);
-            int x0 = (int)fx;
-            int y0 = (int)fy;
-            int x1 = Math.Min(t.GridWidth - 1, x0 + 1);
-            int y1 = Math.Min(t.GridHeight - 1, y0 + 1);
-            float tx = fx - x0;
-            float ty = fy - y0;
-            float z00 = t.GroundHeights[x0, y0];
-            float z10 = t.GroundHeights[x1, y0];
-            float z01 = t.GroundHeights[x0, y1];
-            float z11 = t.GroundHeights[x1, y1];
-            return (z00 * (1f - tx) + z10 * tx) * (1f - ty) + (z01 * (1f - tx) + z11 * tx) * ty;
-        }
-
-        // Sun direction in terrain shader: normalize(vec3(-0.35, -0.35, 0.5))
-        const float rayDirX = -0.35f;
-        const float rayDirY = -0.35f;
-        const float rayDirZ = 0.50f;
-        float invLenXY = 1f / MathF.Sqrt(rayDirX * rayDirX + rayDirY * rayDirY);
-        float stepX = rayDirX * invLenXY * 64f;
-        float stepY = rayDirY * invLenXY * 64f;
-        float stepRiseZ = rayDirZ * invLenXY * 64f;
-
-        // 1. Directional terrain/cliff raymarch shadow
-        for (int sy = 0; sy < shdH; sy++)
-        {
-            float wy = t.OffsetY + (sy + 0.5f) * 32f;
-            int cy = Math.Clamp(sy >> 2, 0, Math.Max(0, t.GridHeight - 2));
-            for (int sx = 0; sx < shdW; sx++)
-            {
-                float wx = t.OffsetX + (sx + 0.5f) * 32f;
-                int cx = Math.Clamp(sx >> 2, 0, Math.Max(0, t.GridWidth - 2));
-                float baseZ = t.WaterFlags != null && t.WaterFlags[cx, cy] && t.WaterDepths != null
-                    ? t.GroundHeights[cx, cy] + Math.Max(0f, t.WaterDepths[cx, cy])
-                    : SampleTerrainZ(wx, wy);
-
-                bool hit = false;
-                for (int s = 1; s <= 12; s++)
-                {
-                    float rx = wx + stepX * s;
-                    float ry = wy + stepY * s;
-                    if (rx < t.OffsetX || rx > t.MaxX || ry < t.OffsetY || ry > t.MaxY)
-                        break;
-                    if (SampleTerrainZ(rx, ry) > baseZ + stepRiseZ * s + 10f)
-                    {
-                        hit = true;
-                        break;
-                    }
-                }
-                if (hit)
-                    shadows[sy * shdW + sx] = 0xFF;
-            }
-        }
-
-        // 2. Proportional shadows cast towards North-East (+20, +20) by static shadow-casting doodads & living trees/destructibles.
-        // Note: PlacedUnits buildings (Gold Mines, Town Halls, Towers, etc.) are NOT baked into war3map.shd —
-        // WC3 renders them dynamically with their 'buildingShadow' (ushb) BLP textures (e.g. BuildingShadowLarge.blp).
-        void StampShadowEllipse(float ox, float oy, float radiusWorld)
-        {
-            float cx = ox + 20f;
-            float cy = oy + 20f;
-            int minSx = Math.Max(0, (int)MathF.Floor((cx - t.OffsetX - radiusWorld) / 32f));
-            int maxSx = Math.Min(shdW - 1, (int)MathF.Ceiling((cx - t.OffsetX + radiusWorld) / 32f));
-            int minSy = Math.Max(0, (int)MathF.Floor((cy - t.OffsetY - radiusWorld) / 32f));
-            int maxSy = Math.Min(shdH - 1, (int)MathF.Ceiling((cy - t.OffsetY + radiusWorld) / 32f));
-            float r2 = radiusWorld * radiusWorld;
-
-            for (int sy = minSy; sy <= maxSy; sy++)
-            {
-                float py = t.OffsetY + (sy + 0.5f) * 32f;
-                float dy = py - cy;
-                for (int sx = minSx; sx <= maxSx; sx++)
-                {
-                    float px = t.OffsetX + (sx + 0.5f) * 32f;
-                    float dx = px - cx;
-                    if (dx * dx + dy * dy <= r2)
-                        shadows[sy * shdW + sx] = 0xFF;
-                }
-            }
-        }
-
-        foreach (var d in project.PlacedDoodads)
-        {
-            if (d.Life == 0 || string.IsNullOrWhiteSpace(d.Rawcode))
-                continue;
-            if (NonShadowedBlockerRawcodes.Contains(d.Rawcode))
-                continue;
-
-            float scale = Math.Clamp(d.Scale <= 0f ? 1f : d.Scale, 0.25f, 3.0f);
-            string shadowField = string.Empty;
-            float occH = 0f;
-
-            if (baseData != null)
-            {
-                shadowField = PathingService.ResolveObjectField(d.Rawcode, true, project, baseData, d.IsDestructible ? "bshd" : "dshd", "shadow");
-                if (string.IsNullOrWhiteSpace(shadowField))
-                    shadowField = PathingService.ResolveObjectField(d.Rawcode, true, project, baseData, d.IsDestructible ? "dshd" : "bshd", "shadow");
-
-                if (IsDisabledShadowValue(shadowField))
-                    continue;
-
-                var occStr = PathingService.ResolveObjectField(d.Rawcode, true, project, baseData, "boch", "occH");
-                float.TryParse(occStr, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out occH);
-            }
-            else if (!d.IsTree && !d.IsDestructible)
-            {
-                continue;
-            }
-
-            float radius;
-            if (occH > 0f)
-                radius = Math.Clamp(occH * 0.20f * scale, 24f, 70f);
-            else if (d.IsTree)
-                radius = Math.Clamp(44f * scale, 24f, 68f);
-            else if (d.IsDestructible)
-                radius = Math.Clamp(30f * scale, 18f, 46f);
-            else
-                radius = Math.Clamp(34f * scale, 20f, 56f);
-
-            StampShadowEllipse(d.X, d.Y, radius);
-        }
-
-        return shadows;
+        return new byte[shdW * shdH];
     }
 
     /// <summary>
-    /// Renders a 256x256 terrain + trees minimap encoded as BLP1 paletted image for war3mapMap.blp.
+    /// Preserves the map's authentic war3map.shd when valid, or heals it if it was previously overwritten
+    /// by an older W3 Studio build that stamped synthetic 0xFF circles under buildings (+36,+36) or trees (+20,+20).
+    /// </summary>
+    public static void EnsureAndCleanShadowMapShd(MapProject project)
+    {
+        var t = project.Terrain;
+        int cellsW = Math.Max(1, t.GridWidth - 1);
+        int cellsH = Math.Max(1, t.GridHeight - 1);
+        int shdW = cellsW * 4;
+        int shdH = cellsH * 4;
+        int expectedLen = shdW * shdH;
+
+        if (!project.RawMpqFiles.TryGetValue("war3map.shd", out var shd) ||
+            shd == null ||
+            shd.Length != expectedLen)
+        {
+            project.RawMpqFiles["war3map.shd"] = new byte[expectedLen];
+            return;
+        }
+
+        if (IsSimulatedShdGeneratedByW3Studio(project, shd, shdW, shdH))
+        {
+            Array.Clear(shd, 0, shd.Length);
+        }
+    }
+
+    /// <summary>
+    /// Detects whether a war3map.shd buffer was generated by older W3 Studio simulated shadow stamping
+    /// (which baked solid 0xFF disks at (u.X + 36, u.Y + 36) under buildings and (d.X + 20, d.Y + 20) under trees).
+    /// Authentic Warcraft III war3map.shd files never bakePlacedUnits buildings or DestructableData trees into war3map.shd.
+    /// </summary>
+    public static bool IsSimulatedShdGeneratedByW3Studio(MapProject project, byte[] shd, int shdW, int shdH)
+    {
+        var t = project.Terrain;
+        if (shd.Length < shdW * shdH || shdW <= 0 || shdH <= 0)
+            return false;
+
+        bool HasSolidDiskAt(float wx, float wy, float checkRadius)
+        {
+            int minSx = Math.Max(0, (int)MathF.Floor((wx - t.OffsetX - checkRadius) / 32f));
+            int maxSx = Math.Min(shdW - 1, (int)MathF.Ceiling((wx - t.OffsetX + checkRadius) / 32f));
+            int minSy = Math.Max(0, (int)MathF.Floor((wy - t.OffsetY - checkRadius) / 32f));
+            int maxSy = Math.Min(shdH - 1, (int)MathF.Ceiling((wy - t.OffsetY + checkRadius) / 32f));
+            float r2 = checkRadius * checkRadius;
+            int total = 0;
+            int filled = 0;
+            for (int sy = minSy; sy <= maxSy; sy++)
+            {
+                float py = t.OffsetY + (sy + 0.5f) * 32f;
+                float dy = py - wy;
+                for (int sx = minSx; sx <= maxSx; sx++)
+                {
+                    float px = t.OffsetX + (sx + 0.5f) * 32f;
+                    float dx = px - wx;
+                    if (dx * dx + dy * dy <= r2)
+                    {
+                        total++;
+                        if (shd[sy * shdW + sx] == 0xFF)
+                            filled++;
+                    }
+                }
+            }
+            return total >= 4 && filled == total;
+        }
+
+        int totalBuildings = 0;
+        int taintedBuildings = 0;
+        foreach (var u in project.PlacedUnits)
+        {
+            if (!u.IsBuilding || string.IsNullOrWhiteSpace(u.Rawcode) || u.Rawcode == "sloc")
+                continue;
+            totalBuildings++;
+            if (HasSolidDiskAt(u.X + 36f, u.Y + 36f, 64f) || HasSolidDiskAt(u.X + 20f, u.Y + 20f, 64f))
+                taintedBuildings++;
+        }
+
+        if (totalBuildings > 0 && taintedBuildings * 2 >= totalBuildings)
+            return true;
+
+        int totalTrees = 0;
+        int taintedTrees = 0;
+        foreach (var d in project.PlacedDoodads)
+        {
+            if (!d.IsTree || d.Life == 0)
+                continue;
+            totalTrees++;
+            if (HasSolidDiskAt(d.X + 20f, d.Y + 20f, 28f))
+                taintedTrees++;
+            if (totalTrees >= 40)
+                break;
+        }
+
+        if (totalTrees >= 3 && taintedTrees * 2 >= totalTrees)
+            return true;
+
+        return false;
+    }
+
+    /// <summary>
+    /// Renders a 256x256 terrain + water + trees minimap encoded as BLP1 paletted image for war3mapMap.blp.
     /// </summary>
     public static byte[] GenerateMinimapBlp(MapProject project)
     {
-        const int size = 256;
-        var bgra = new byte[size * size * 4];
-        var t = project.Terrain;
-        int gw = Math.Max(2, t.GridWidth);
-        int gh = Math.Max(2, t.GridHeight);
-
-        for (int py = 0; py < size; py++)
-        {
-            double vNorm = 1.0 - (py / (double)(size - 1));
-            int gy = (int)Math.Clamp(vNorm * (gh - 1), 0, gh - 1);
-
-            for (int px = 0; px < size; px++)
-            {
-                double uNorm = px / (double)(size - 1);
-                int gx = (int)Math.Clamp(uNorm * (gw - 1), 0, gw - 1);
-
-                byte r = 46, g = 88, b = 42;
-                if (t.TextureIndices != null)
-                {
-                    var texIdx = t.TextureIndices[gx, gy];
-                    var code = texIdx < t.GroundTiles.Count ? t.GroundTiles[texIdx] : string.Empty;
-                    GetTerrainTileColor(code, texIdx, out r, out g, out b);
-                }
-
-                if (t.WaterFlags != null && t.WaterFlags[gx, gy])
-                {
-                    float depth = t.WaterDepths != null ? Math.Clamp(t.WaterDepths[gx, gy] / 128f, 0.15f, 1f) : 0.6f;
-                    r = (byte)(r * (1f - 0.65f * depth) + 22f * depth);
-                    g = (byte)(g * (1f - 0.55f * depth) + 74f * depth);
-                    b = (byte)(b * (1f - 0.35f * depth) + 148f * depth);
-                }
-                else if (t.GroundHeights != null && gx > 0 && gy > 0)
-                {
-                    float slope = (t.GroundHeights[gx, gy] - t.GroundHeights[gx - 1, gy - 1]) * 0.14f;
-                    int shade = Math.Clamp((int)slope, -28, 28);
-                    r = (byte)Math.Clamp(r + shade, 0, 255);
-                    g = (byte)Math.Clamp(g + shade, 0, 255);
-                    b = (byte)Math.Clamp(b + shade, 0, 255);
-                }
-
-                int o = (py * size + px) * 4;
-                bgra[o] = b;
-                bgra[o + 1] = g;
-                bgra[o + 2] = r;
-                bgra[o + 3] = 255;
-            }
-        }
-
-        foreach (var d in project.PlacedDoodads)
-        {
-            if (!d.IsTree) continue;
-            double u = (d.X - t.OffsetX) / t.WorldWidth;
-            double v = (d.Y - t.OffsetY) / t.WorldHeight;
-            if (u < 0 || u > 1 || v < 0 || v > 1) continue;
-            int cx = (int)(u * (size - 1));
-            int cy = (int)((1.0 - v) * (size - 1));
-            int idx = (cy * size + cx) * 4;
-            bgra[idx] = 18;
-            bgra[idx + 1] = 86;
-            bgra[idx + 2] = 16;
-        }
-
+        const int size = MinimapRenderService.MinimapSize;
+        var bgra = MinimapRenderService.BuildTerrainBasePixels256(project, showDoodads: true);
         return IconProcessorService.EncodeBlp1Paletted(bgra, size, size, includeMipmaps: true);
     }
 

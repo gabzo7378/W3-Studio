@@ -60,8 +60,14 @@ public partial class MainWindow : Window
         MapViewport.CursorMovedOnMap += MapViewport_CursorMovedOnMap;
         MapViewport.SelectionChanged += MapViewport_SelectionChanged;
         MapViewport.CameraChanged += MapViewport_CameraChanged;
+        MapViewport.MinimapUpdated += () =>
+        {
+            if (ImgSidebarMinimap != null)
+                ImgSidebarMinimap.Source = MapViewport.MinimapBitmap;
+        };
 
         Map3DViewport.SetContext(_blpIconService, null);
+        Map3DViewport.CameraViewChanged += Map3DViewport_CameraViewChanged;
         Map3DViewport.TerrainBrushDabReceived += Map3DViewport_TerrainBrushDabReceived;
         Map3DViewport.TerrainBrushStrokeEnded += CommitTerrainStrokeUndo;
         Map3DViewport.TerrainEyedropperPicked += Map3DViewport_TerrainEyedropperPicked;
@@ -804,16 +810,89 @@ public partial class MainWindow : Window
         PopulateSelectedEntityEditor(entity);
     }
 
+    private float _current3DCameraDistance = 1650f;
+    private float _current3DCameraAngleDeg = 90f;
+    private float[] _last3DFrustumCorners = Array.Empty<float>();
+
     private void MapViewport_CameraChanged()
     {
-        TxtSidebarDistance.Text = MapViewport.CameraDistance.ToString();
-        UpdateMinimapCameraRectangle();
+        if (Map3DViewport?.Visibility != Visibility.Visible)
+        {
+            TxtSidebarDistance.Text = MapViewport.CameraDistance.ToString();
+            UpdateMinimapCameraRectangle();
+        }
+    }
+
+    private void Map3DViewport_CameraViewChanged(float targetX, float targetY, float distance, float angleDeg, float[] corners)
+    {
+        _current3DCameraDistance = Math.Clamp(distance, 300f, 18000f);
+        _current3DCameraAngleDeg = ((angleDeg % 360f) + 360f) % 360f;
+        _last3DFrustumCorners = corners ?? Array.Empty<float>();
+
+        if (TxtSidebarDistance != null)
+            TxtSidebarDistance.Text = ((int)Math.Round(_current3DCameraDistance)).ToString();
+        if (TxtSidebarRotate != null)
+            TxtSidebarRotate.Text = ((int)Math.Round(_current3DCameraAngleDeg)).ToString();
+
+        UpdateMinimapCameraFrustumFrom3D(targetX, targetY, _current3DCameraDistance, _last3DFrustumCorners);
+    }
+
+    private void UpdateMinimapCameraFrustumFrom3D(float targetX, float targetY, float distance, float[] corners)
+    {
+        if (_currentProject == null || PolyMinimapCamera == null)
+            return;
+
+        var t = _currentProject.Terrain;
+        if (t.WorldWidth <= 1 || t.WorldHeight <= 1)
+            return;
+
+        const double miniSize = 198.0;
+        Point WorldToMini(double wx, double wy)
+        {
+            double u = (wx - t.OffsetX) / t.WorldWidth;
+            double v = (wy - t.OffsetY) / t.WorldHeight;
+            double mx = Math.Clamp(u * miniSize, 1.0, miniSize - 1.0);
+            double my = Math.Clamp((1.0 - v) * miniSize, 1.0, miniSize - 1.0);
+            return new Point(mx, my);
+        }
+
+        if (corners is { Length: >= 8 })
+        {
+            PolyMinimapCamera.Points = new PointCollection
+            {
+                WorldToMini(corners[0], corners[1]),
+                WorldToMini(corners[2], corners[3]),
+                WorldToMini(corners[4], corners[5]),
+                WorldToMini(corners[6], corners[7])
+            };
+            return;
+        }
+
+        // Fallback trapezoid proportional to camera distance
+        double halfBottom = Math.Max(256.0, distance * 0.52);
+        double halfTop = Math.Max(360.0, distance * 0.78);
+        double depthTop = Math.Max(280.0, distance * 0.62);
+        double depthBottom = Math.Max(200.0, distance * 0.42);
+
+        PolyMinimapCamera.Points = new PointCollection
+        {
+            WorldToMini(targetX - halfTop, targetY + depthTop),
+            WorldToMini(targetX + halfTop, targetY + depthTop),
+            WorldToMini(targetX + halfBottom, targetY - depthBottom),
+            WorldToMini(targetX - halfBottom, targetY - depthBottom)
+        };
     }
 
     private void UpdateMinimapCameraRectangle()
     {
-        if (_currentProject == null)
+        if (_currentProject == null || PolyMinimapCamera == null)
             return;
+
+        if (_last3DFrustumCorners.Length >= 8)
+        {
+            UpdateMinimapCameraFrustumFrom3D(0, 0, _current3DCameraDistance, _last3DFrustumCorners);
+            return;
+        }
 
         var t = _currentProject.Terrain;
         var vis = MapViewport.GetVisibleWorldBounds();
@@ -824,26 +903,48 @@ public partial class MainWindow : Window
         var vBottom = (vis.Top - t.OffsetY) / t.WorldHeight;
         var vTop = (vis.Bottom - t.OffsetY) / t.WorldHeight;
 
-        var rx = Math.Clamp(uLeft * miniSize, 0, miniSize - 6);
-        var ry = Math.Clamp((1.0 - vTop) * miniSize, 0, miniSize - 6);
-        var rw = Math.Clamp((uRight - uLeft) * miniSize, 6, miniSize - rx);
-        var rh = Math.Clamp((vTop - vBottom) * miniSize, 6, miniSize - ry);
+        var rx = Math.Clamp(uLeft * miniSize, 2, miniSize - 8);
+        var ry = Math.Clamp((1.0 - vTop) * miniSize, 2, miniSize - 8);
+        var rw = Math.Clamp((uRight - uLeft) * miniSize, 16, miniSize - rx);
+        var rh = Math.Clamp((vTop - vBottom) * miniSize, 16, miniSize - ry);
 
-        Canvas.SetLeft(RectMinimapCamera, rx);
-        Canvas.SetTop(RectMinimapCamera, ry);
-        RectMinimapCamera.Width = rw;
-        RectMinimapCamera.Height = rh;
+        PolyMinimapCamera.Points = new PointCollection
+        {
+            new Point(rx, ry),
+            new Point(rx + rw, ry),
+            new Point(rx + rw * 0.88, ry + rh),
+            new Point(rx + rw * 0.12, ry + rh)
+        };
     }
 
     private void MinimapBox_MouseDown(object sender, MouseButtonEventArgs e)
     {
-        PanCameraFromMinimapPoint(e.GetPosition(ImgSidebarMinimap));
+        if (sender is IInputElement el)
+        {
+            el.CaptureMouse();
+            PanCameraFromMinimapPoint(e.GetPosition(ImgSidebarMinimap));
+        }
     }
 
     private void MinimapBox_MouseMove(object sender, MouseEventArgs e)
     {
         if (e.LeftButton == MouseButtonState.Pressed)
+        {
             PanCameraFromMinimapPoint(e.GetPosition(ImgSidebarMinimap));
+        }
+        else if (sender is UIElement { IsMouseCaptured: true } el)
+        {
+            el.ReleaseMouseCapture();
+        }
+    }
+
+    private void MinimapBox_MouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        if (_currentProject == null) return;
+        float factor = e.Delta > 0 ? 0.86f : 1.16f;
+        _current3DCameraDistance = Math.Clamp(_current3DCameraDistance * factor, 300f, 18000f);
+        Map3DViewport?.SetCameraParams(distance: _current3DCameraDistance);
+        e.Handled = true;
     }
 
     private void PanCameraFromMinimapPoint(Point pt)
@@ -857,6 +958,7 @@ public partial class MainWindow : Window
         var wx = t.OffsetX + (u * t.WorldWidth);
         var wy = t.OffsetY + (v * t.WorldHeight);
         MapViewport.CenterOnWorldPoint(wx, wy);
+        Map3DViewport?.PanCameraTo((float)wx, (float)wy);
     }
 
     private void LayerCheckbox_Changed(object sender, RoutedEventArgs e)
@@ -899,12 +1001,28 @@ public partial class MainWindow : Window
 
     private void BtnDistanceDec_Click(object sender, RoutedEventArgs e)
     {
-        MapViewport.CameraDistance = Math.Max(600, MapViewport.CameraDistance - 250);
+        _current3DCameraDistance = Math.Max(300f, _current3DCameraDistance - 250f);
+        MapViewport.CameraDistance = (int)_current3DCameraDistance;
+        Map3DViewport?.SetCameraParams(distance: _current3DCameraDistance);
     }
 
     private void BtnDistanceInc_Click(object sender, RoutedEventArgs e)
     {
-        MapViewport.CameraDistance = Math.Min(12000, MapViewport.CameraDistance + 250);
+        _current3DCameraDistance = Math.Min(18000f, _current3DCameraDistance + 250f);
+        MapViewport.CameraDistance = (int)_current3DCameraDistance;
+        Map3DViewport?.SetCameraParams(distance: _current3DCameraDistance);
+    }
+
+    private void BtnRotateDec_Click(object sender, RoutedEventArgs e)
+    {
+        _current3DCameraAngleDeg = ((_current3DCameraAngleDeg - 15f) % 360f + 360f) % 360f;
+        Map3DViewport?.SetCameraParams(angleDeg: _current3DCameraAngleDeg);
+    }
+
+    private void BtnRotateInc_Click(object sender, RoutedEventArgs e)
+    {
+        _current3DCameraAngleDeg = ((_current3DCameraAngleDeg + 15f) % 360f + 360f) % 360f;
+        Map3DViewport?.SetCameraParams(angleDeg: _current3DCameraAngleDeg);
     }
 
     private void BtnResetMapCamera_Click(object sender, RoutedEventArgs e)
@@ -1501,7 +1619,10 @@ public partial class MainWindow : Window
                 snapshot,
                 ApplyTerrainUndoPatchAsync);
             if (edit != null)
+            {
                 _undoService.Record(edit);
+                MapViewport.MarkViewportDirty();
+            }
         }
 
         if (_pathingStrokeSnapshot != null && _pathingStrokeBounds.HasValue)
@@ -1659,7 +1780,10 @@ public partial class MainWindow : Window
             int count = TerrainOperationsService.ImportHeightmapFromImage(_currentProject, dlg.SelectedImagePath, dlg.MinZ, dlg.MaxZ, dlg.SmoothPass);
             var edit = TerrainStrokeUndoEdit.TryCreateFromSnapshots("Importar Heightmap", _currentProject, snapshot, ApplyTerrainUndoPatchAsync);
             if (edit != null)
+            {
                 _undoService.Record(edit);
+                MapViewport.MarkViewportDirty();
+            }
 
             _currentProject.RawMpqFiles["war3mapMap.blp"] = MapShadowAndMinimapService.GenerateMinimapBlp(_currentProject);
             MapViewport.MarkViewportDirty();

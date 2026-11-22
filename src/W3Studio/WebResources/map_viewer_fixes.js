@@ -172,6 +172,60 @@
     }
   }
 
+  function isSimulatedW3sShd(map, sb, shdW, shdH) {
+    if (!map || !sb || sb.length < shdW * shdH || !map.centerOffset) return false;
+    const ox = map.centerOffset[0];
+    const oy = map.centerOffset[1];
+
+    const hasSolidDiskAt = (wx, wy, rad) => {
+      const minSx = Math.max(0, Math.floor((wx - ox - rad) / 32));
+      const maxSx = Math.min(shdW - 1, Math.ceil((wx - ox + rad) / 32));
+      const minSy = Math.max(0, Math.floor((wy - oy - rad) / 32));
+      const maxSy = Math.min(shdH - 1, Math.ceil((wy - oy + rad) / 32));
+      const r2 = rad * rad;
+      let total = 0, filled = 0;
+      for (let sy = minSy; sy <= maxSy; sy++) {
+        const dy = oy + (sy + 0.5) * 32 - wy;
+        for (let sx = minSx; sx <= maxSx; sx++) {
+          const dx = ox + (sx + 0.5) * 32 - wx;
+          if (dx * dx + dy * dy <= r2) {
+            total++;
+            if (sb[sy * shdW + sx] === 255) filled++;
+          }
+        }
+      }
+      return total >= 4 && filled === total;
+    };
+
+    if (Array.isArray(map.units) && map.units.length > 0) {
+      let totalB = 0, taintedB = 0;
+      for (const u of map.units) {
+        if (!u || !u.dooUnit || !u.dooUnit.id || u.dooUnit.id === "sloc") continue;
+        const spec = map.getEntityPathingSpec ? map.getEntityPathingSpec("unit", u.dooUnit.id) : null;
+        if (!spec || !spec.isBuilding) continue;
+        totalB++;
+        const x = u.dooUnit.location[0], y = u.dooUnit.location[1];
+        if (hasSolidDiskAt(x + 36, y + 36, 64) || hasSolidDiskAt(x + 20, y + 20, 64)) taintedB++;
+      }
+      if (totalB > 0 && taintedB * 2 >= totalB) return true;
+    }
+
+    if (Array.isArray(map.doodads) && map.doodads.length > 0) {
+      let totalT = 0, taintedT = 0;
+      for (const d of map.doodads) {
+        if (!d || !d.dooDoodad || d.dooDoodad.life === 0) continue;
+        const id = d.dooDoodad.id || "";
+        if (!/T(?:lt|tw|tr|tc|st|sh|ms)$/i.test(id)) continue;
+        totalT++;
+        if (hasSolidDiskAt(d.dooDoodad.location[0] + 20, d.dooDoodad.location[1] + 20, 28)) taintedT++;
+        if (totalT >= 40) break;
+      }
+      if (totalT >= 3 && taintedT * 2 >= totalT) return true;
+    }
+
+    return false;
+  }
+
   function ensureLiveShadowWorkBuf(map) {
     if (!map || !map.columns || !map.rows) return null;
     const shdW = (map.columns | 0) * 4;
@@ -187,9 +241,13 @@
       try {
         const sb = shdFile.bytes();
         if (sb && sb.length >= shdW * shdH) {
-          buf = typeof map.softenShadowMap === "function"
-            ? new Uint8Array(map.softenShadowMap(sb, shdW, shdH))
-            : new Uint8Array(sb.subarray(0, shdW * shdH));
+          if (isSimulatedW3sShd(map, sb, shdW, shdH)) {
+            buf = new Uint8Array(shdW * shdH);
+          } else {
+            buf = typeof map.softenShadowMap === "function"
+              ? new Uint8Array(map.softenShadowMap(sb, shdW, shdH))
+              : new Uint8Array(sb.subarray(0, shdW * shdH));
+          }
         }
       } catch {
         buf = null;
@@ -259,21 +317,6 @@
       if (cols <= 0 || rows <= 0) return;
 
       ensureLiveShadowWorkBuf(map);
-
-      let hasBoundary = false;
-      for (let y = 0; y <= rows && !hasBoundary; y++) {
-        const row = map.corners[y];
-        if (!row) continue;
-        for (let x = 0; x <= cols; x++) {
-          const c = row[x];
-          if (c && (c.boundary || c.mapEdge)) {
-            hasBoundary = true;
-            break;
-          }
-        }
-      }
-      if (!hasBoundary) return;
-
       uploadShadowWorkBuf(map);
     } catch (err) {
       console.debug("[W3Studio Fixes] Boundary shadow mask skipped:", err);
@@ -914,6 +957,57 @@ void main() {
 }
 `;
 
+  const SHADOW_VS = `
+uniform mat4 u_VP;
+uniform vec2 u_offset;
+uniform vec2 u_size;
+uniform sampler2D u_heightMap;
+
+attribute vec2 a_position;
+attribute vec2 a_uv;
+attribute float a_alpha;
+
+varying vec2 v_uv;
+varying float v_alpha;
+varying float v_fogDepth;
+
+void main() {
+  vec2 halfPixel = 0.5 / (u_size + 1.0);
+  vec2 pixel = 1.0 / (u_size + 1.0);
+  vec2 tile = (a_position - u_offset) / 128.0;
+  vec2 corner = floor(tile);
+  vec2 frac = tile - corner;
+
+  float h00 = texture2D(u_heightMap, corner * pixel + halfPixel).a;
+  float h10 = texture2D(u_heightMap, (corner + vec2(1.0, 0.0)) * pixel + halfPixel).a;
+  float h01 = texture2D(u_heightMap, (corner + vec2(0.0, 1.0)) * pixel + halfPixel).a;
+  float h11 = texture2D(u_heightMap, (corner + vec2(1.0, 1.0)) * pixel + halfPixel).a;
+  float height = mix(mix(h00, h10, frac.x), mix(h01, h11, frac.x), frac.y) * 128.0;
+
+  v_uv = a_uv;
+  v_alpha = a_alpha;
+
+  gl_Position = u_VP * vec4(a_position, height + 2.5, 1.0);
+  v_fogDepth = gl_Position.w;
+}
+`;
+
+  const SHADOW_FS = `${GL_PREC}
+uniform sampler2D u_texture;
+
+varying vec2 v_uv;
+varying float v_alpha;
+${FOG_FS_BLOCK}
+
+void main() {
+  vec4 texel = texture2D(u_texture, v_uv);
+  float mask = texel.a * (1.0 - max(texel.g, texel.b));
+  float a = clamp(mask * v_alpha, 0.0, 0.65);
+  if (a < 0.01) discard;
+  gl_FragColor = vec4(applyW3Fog(vec3(0.02, 0.03, 0.06)), a);
+}
+`;
+
   function upgradeViewerShaders(viewer) {
     if (!viewer || viewer._w3sShadersUpgraded) return;
     viewer._w3sShadersUpgraded = true;
@@ -927,6 +1021,8 @@ void main() {
       if (c) viewer.cliffShader = c;
       const s = webgl.createShader(SPLAT_VS, SPLAT_FS);
       if (s) viewer.splatShader = s;
+      const sh = webgl.createShader(SHADOW_VS, SHADOW_FS);
+      if (sh) viewer.shadowShader = sh;
     } catch (err) {
       console.error("[W3Studio Fixes] Shader compile error:", err);
     }
@@ -2401,7 +2497,96 @@ void main() {
     unitMap.delete(creationNumber);
   }
 
-  // --- Live ShadowMap & Dynamic Shadow Decals ---
+  // --- Authentic Warcraft III Shadow Textures (ReplaceableTextures\Shadows\*.blp) ---
+  // Each entry is [widthSubcells, heightSubcells, redPivotX, redPivotY] extracted directly from war3.mpq / War3x.mpq.
+  const WC3_SHADOW_SPECS = {
+    "buildingshadowlarge.blp": [13, 13, 3, 9],
+    "buildingshadowmed.blp": [13, 13, 3, 9],
+    "buildingshadowsmall.blp": [9, 9, 3, 6],
+    "buildingshadowxlarge.blp": [18, 18, 5, 13],
+    "shadow.blp": [64, 64, -1, -1],
+    "shadowaltarofdarkness.blp": [13, 13, 2, 10],
+    "shadowaltarofdepths.blp": [18, 18, 6, 11],
+    "shadowaltarofelders.blp": [13, 13, 2, 10],
+    "shadowaltarofkings.blp": [12, 12, 3, 8],
+    "shadowaltarofstorms.blp": [13, 13, 3, 9],
+    "shadowancientprotector.blp": [13, 13, 2, 10],
+    "shadowancientoflore.blp": [18, 18, 5, 13],
+    "shadowancientofwar.blp": [18, 18, 5, 13],
+    "shadowancientofwind.blp": [18, 18, 5, 13],
+    "shadowarcaneobservatory.blp": [18, 18, 2, 16],
+    "shadowarcanesanctum.blp": [13, 13, 3, 9],
+    "shadowarcanevault.blp": [13, 13, 3, 9],
+    "shadowarmory.blp": [13, 13, 3, 9],
+    "shadowbarricade.blp": [9, 9, 3, 6],
+    "shadowbearden.blp": [13, 13, 1, 11],
+    "shadowbeastiary.blp": [13, 13, 3, 9],
+    "shadowblackcitidel.blp": [18, 18, 5, 13],
+    "shadowblacksmith.blp": [12, 12, 3, 8],
+    "shadowboneyard.blp": [13, 13, 2, 10],
+    "shadowbuildingnull.blp": [4, 4, 1, 2],
+    "shadowcage.blp": [9, 9, 3, 6],
+    "shadowcannontower.blp": [9, 9, 3, 6],
+    "shadowcastle.blp": [18, 18, 5, 13],
+    "shadowchimaeraroost.blp": [15, 15, 1, 13],
+    "shadowcitytree.blp": [9, 9, 1, 7],
+    "shadowcrates.blp": [9, 9, 3, 6],
+    "shadowcrypt.blp": [13, 13, 2, 10],
+    "shadowdalaranbuilding.blp": [20, 20, 7, 12],
+    "shadowdemongate.blp": [18, 18, 8, 10],
+    "shadowflyer.blp": [64, 64, -1, -1],
+    "shadowforge.blp": [13, 13, 3, 9],
+    "shadowfortress.blp": [18, 18, 6, 11],
+    "shadowgargoylespire.blp": [13, 13, 2, 10],
+    "shadowgate1.blp": [20, 20, 9, 10],
+    "shadowgate2.blp": [20, 20, 7, 12],
+    "shadowgate3.blp": [20, 20, 9, 10],
+    "shadowgate4.blp": [20, 20, 8, 11],
+    "shadowgoblinmerchant.blp": [13, 13, 4, 8],
+    "shadowgoblinshipyard.blp": [13, 13, 2, 10],
+    "shadowgreathall.blp": [13, 13, 3, 9],
+    "shadowgryphonaviary.blp": [13, 13, 2, 10],
+    "shadowguardtower.blp": [9, 9, 3, 6],
+    "shadowhallsofthedead.blp": [18, 18, 5, 13],
+    "shadowhighelvenbarracks.blp": [13, 13, 3, 9],
+    "shadowhouse.blp": [9, 9, 4, 6],
+    "shadowhumanbarracks.blp": [13, 13, 2, 9],
+    "shadowhumanlumbermill.blp": [13, 13, 2, 9],
+    "shadowhumanshipyard.blp": [13, 13, 3, 9],
+    "shadowhuntershall.blp": [13, 13, 0, 12],
+    "shadowhut.blp": [9, 9, 4, 6],
+    "shadowkeep.blp": [18, 18, 5, 13],
+    "shadowmagicvault.blp": [13, 13, 4, 10],
+    "shadowmercenarycamp.blp": [13, 13, 2, 9],
+    "shadowmoonwell.blp": [9, 9, 1, 7],
+    "shadownecropolis.blp": [18, 18, 5, 13],
+    "shadoworcbarracks.blp": [13, 13, 3, 9],
+    "shadoworclumbermill.blp": [13, 13, 2, 10],
+    "shadowportalse.blp": [18, 18, 2, 15],
+    "shadowportalsw.blp": [24, 24, 2, 19],
+    "shadowsacrificialpit.blp": [13, 13, 2, 10],
+    "shadowshrineofazshara.blp": [18, 18, 6, 11],
+    "shadowslaughterhouse.blp": [13, 13, 1, 10],
+    "shadowspiritlodge.blp": [13, 13, 3, 9],
+    "shadowstonewall1.blp": [10, 10, 4, 5],
+    "shadowstonewall2.blp": [10, 10, 3, 6],
+    "shadowstonewall3.blp": [10, 10, 5, 5],
+    "shadowstonewall4.blp": [10, 10, 4, 7],
+    "shadowstronghold.blp": [18, 18, 5, 13],
+    "shadowtaurentotem.blp": [13, 13, 2, 10],
+    "shadowtempleoftides.blp": [18, 18, 4, 14],
+    "shadowtempleofthedamned.blp": [13, 13, 2, 10],
+    "shadowtombofrelics.blp": [13, 13, 4, 8],
+    "shadowtowerofthesun.blp": [14, 14, 1, 11],
+    "shadowtownhall.blp": [13, 13, 5, 8],
+    "shadowtrashedcage.blp": [9, 9, 3, 6],
+    "shadowtreeoflife.blp": [18, 18, 5, 13],
+    "shadowtrollburrow.blp": [9, 9, 4, 6],
+    "shadowvoodoolounge.blp": [13, 13, 3, 9],
+    "shadowwatchtower.blp": [9, 9, 3, 6],
+    "shadowziggurat.blp": [13, 13, 2, 10]
+  };
+
   const BUILDING_SHADOW_DIM_CACHE = new Map();
   const BUILDING_SHADOW_DIM_PENDING = new Set();
 
@@ -2411,110 +2596,94 @@ void main() {
     return !s || s === "_" || s === "0" || /^none$/i.test(s);
   }
 
-  function getEntityStaticShadowProfile(map, kind, rawcode, loc, scale, life) {
-    if (!rawcode || rawcode === "sloc" || !loc) return null;
-    // Units and buildings (Gold Mines, Town Halls, Towers, etc.) NEVER stamp into the static war3map.shd shadowMap:
-    // WC3 renders them dynamically via unitShadow ('ushu') and buildingShadow ('ushb') BLP decals.
-    if (kind !== "doodad") return null;
-    if (life === 0) return null;
-
-    const row = getRowCaseInsensitive(map.doodadsData, rawcode);
-    const isDestructible = !!(row && readSlkStr(row, "destructableid"));
-    const shTex = row ? readSlkStr(row, "shadow") : "";
-    // Respect 'shadow' === none / _ / 0 for BOTH doodads and destructibles (fixes Pathing/LOS Blockers & Bridges)
-    if (isDisabledShadowStr(shTex)) return null;
-
-    const occh = row ? readSlkNum(row, "occh") : 0;
-    const s = Math.max(0.25, Math.min(3.0, scale || 1));
-    let rad;
-    if (occh > 0) {
-      rad = Math.min(72, Math.max(24, occh * 0.22 * s));
-    } else if (isDestructible) {
-      rad = Math.min(48, Math.max(20, 32 * s));
-    } else {
-      const sel = (row && readSlkNum(row, "selsize")) || 48;
-      rad = Math.min(60, Math.max(22, sel * 0.52 * s));
+  function extractRedPivotFromGlTexture(map, tex) {
+    const w = tex && tex.width | 0;
+    const h = tex && tex.height | 0;
+    if (!w || !h || w > 64 || h > 64 || !tex.webglResource || !map || !map.viewer || !map.viewer.gl) {
+      return [w || 10, h || 10, -1, -1];
     }
-    const off = 18 * Math.min(s, 1.5);
-    return { x: loc[0] + off, y: loc[1] + off, rx: rad, ry: rad, alpha: 165 };
-  }
-
-  function stampStaticShadowEllipse(buf, shdW, shdH, ox, oy, prof) {
-    const minSx = Math.max(0, Math.floor(((prof.x - prof.rx - ox) / 32)));
-    const maxSx = Math.min(shdW - 1, Math.ceil(((prof.x + prof.rx - ox) / 32)));
-    const minSy = Math.max(0, Math.floor(((prof.y - prof.ry - oy) / 32)));
-    const maxSy = Math.min(shdH - 1, Math.ceil(((prof.y + prof.ry - oy) / 32)));
-    for (let sy = minSy; sy <= maxSy; sy++) {
-      const wy = oy + (sy + 0.5) * 32;
-      const dy = (wy - prof.y) / prof.ry;
-      for (let sx = minSx; sx <= maxSx; sx++) {
-        const wx = ox + (sx + 0.5) * 32;
-        const dx = (wx - prof.x) / prof.rx;
-        const d2 = dx * dx + dy * dy;
-        if (d2 >= 1.0) continue;
-        const t = Math.max(0, Math.min(1, (1.0 - Math.sqrt(d2)) * 1.35));
-        const val = Math.round(prof.alpha * t);
-        const idx = sy * shdW + sx;
-        if (val > buf[idx]) buf[idx] = val;
-      }
-    }
-  }
-
-  function refreshEntityStaticShadow(map, oldProf, newProf) {
-    const buf = ensureLiveShadowWorkBuf(map);
-    if (!buf || !map.centerOffset) return;
-    const cols = map.columns | 0;
-    const rows = map.rows | 0;
-    const shdW = cols * 4;
-    const shdH = rows * 4;
-    const ox = map.centerOffset[0];
-    const oy = map.centerOffset[1];
-
-    const profiles = [oldProf, newProf].filter(Boolean);
-    if (profiles.length === 0) return;
-
-    // 1. Clear old footprint disk back to boundary (228) or 0
-    if (oldProf) {
-      const minSx = Math.max(0, Math.floor((oldProf.x - oldProf.rx - 32 - ox) / 32));
-      const maxSx = Math.min(shdW - 1, Math.ceil((oldProf.x + oldProf.rx + 32 - ox) / 32));
-      const minSy = Math.max(0, Math.floor((oldProf.y - oldProf.ry - 32 - oy) / 32));
-      const maxSy = Math.min(shdH - 1, Math.ceil((oldProf.y + oldProf.ry + 32 - oy) / 32));
-      for (let sy = minSy; sy <= maxSy; sy++) {
-        const ty = Math.min(rows - 1, Math.floor(sy / 4));
-        const row0 = map.corners && map.corners[ty];
-        for (let sx = minSx; sx <= maxSx; sx++) {
-          const tx = Math.min(cols - 1, Math.floor(sx / 4));
-          const c = row0 && row0[tx];
-          const isBound = c && (c.boundary || c.mapEdge);
-          buf[sy * shdW + sx] = isBound ? 228 : 0;
+    const gl = map.viewer.gl;
+    let redX = -1, redY = -1;
+    const prevFb = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+    const fb = gl.createFramebuffer();
+    try {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex.webglResource, 0);
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE) {
+        const pixels = new Uint8Array(w * h * 4);
+        gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+        for (let y = 0; y < h; y++) {
+          for (let x = 0; x < w; x++) {
+            const off = (y * w + x) * 4;
+            if (pixels[off] > 150 && pixels[off + 1] < 60 && pixels[off + 2] < 60) {
+              redX = x;
+              redY = y;
+            }
+          }
         }
       }
+    } catch {
+      // Fallback to centered if readPixels is unavailable
+    } finally {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, prevFb);
+      gl.deleteFramebuffer(fb);
     }
+    return [w, h, redX, redY];
+  }
 
-    // 2. Re-stamp all living shadow-casting doodads/destructibles intersecting either dirty region
-    let dirtyMinX = Infinity, dirtyMaxX = -Infinity, dirtyMinY = Infinity, dirtyMaxY = -Infinity;
-    for (const p of profiles) {
-      dirtyMinX = Math.min(dirtyMinX, p.x - p.rx - 48);
-      dirtyMaxX = Math.max(dirtyMaxX, p.x + p.rx + 48);
-      dirtyMinY = Math.min(dirtyMinY, p.y - p.ry - 48);
-      dirtyMaxY = Math.max(dirtyMaxY, p.y + p.ry + 48);
+  function emitAuthenticShadowDecal(map, texPath, cx, cy, w, h, alpha) {
+    if (!map) return;
+    map._w3sAllowShadowDecal = true;
+    try {
+      proto.addShadowDecal.call(map, texPath, cx, cy, w, h, alpha);
+    } finally {
+      map._w3sAllowShadowDecal = false;
     }
+  }
 
-    if (Array.isArray(map.doodads)) {
-      for (const d of map.doodads) {
-        if (!d || !d.dooDoodad) continue;
-        const p = getEntityStaticShadowProfile(map, "doodad", d.dooDoodad.id, d.dooDoodad.location, d.dooDoodad.scale[0] || 1, d.dooDoodad.life);
-        if (!p) continue;
-        if (p.x + p.rx < dirtyMinX || p.x - p.rx > dirtyMaxX || p.y + p.ry < dirtyMinY || p.y - p.ry > dirtyMaxY) continue;
-        stampStaticShadowEllipse(buf, shdW, shdH, ox, oy, p);
+  function emitBuildingOrDestructibleShadow(map, shadowName, bx, by, alpha) {
+    const texPath = `ReplaceableTextures\\Shadows\\${shadowName}.blp`;
+    const fileKey = `${shadowName}.blp`.toLowerCase();
+    let spec = WC3_SHADOW_SPECS[fileKey] || BUILDING_SHADOW_DIM_CACHE.get(fileKey);
+
+    if (!spec) {
+      const existingBatch = map.shadowBatches && map.shadowBatches.get(texPath);
+      if (existingBatch && existingBatch.texture && existingBatch.texture.width > 0) {
+        spec = extractRedPivotFromGlTexture(map, existingBatch.texture);
+        BUILDING_SHADOW_DIM_CACHE.set(fileKey, spec);
       }
     }
 
-    if (newProf) {
-      stampStaticShadowEllipse(buf, shdW, shdH, ox, oy, newProf);
+    if (spec) {
+      const [w, h, redX, redY] = spec;
+      const worldW = 32 * w;
+      const worldH = 32 * h;
+      const cx = bx + (redX >= 0 ? (0.5 * w - (redX + 0.5)) * 32 : 0);
+      const cy = by + (redY >= 0 ? (redY + 0.5 - 0.5 * h) * 32 : 0);
+      emitAuthenticShadowDecal(map, texPath, cx, cy, worldW, worldH, alpha);
+    } else if (!BUILDING_SHADOW_DIM_PENDING.has(fileKey) && typeof map.load === "function") {
+      BUILDING_SHADOW_DIM_PENDING.add(fileKey);
+      map.load(texPath).then((tex) => {
+        BUILDING_SHADOW_DIM_PENDING.delete(fileKey);
+        if (tex && tex.width > 0 && tex.height > 0) {
+          BUILDING_SHADOW_DIM_CACHE.set(fileKey, extractRedPivotFromGlTexture(map, tex));
+          scheduleRebuildShadowDecals(map);
+        }
+      }).catch(() => {
+        BUILDING_SHADOW_DIM_PENDING.delete(fileKey);
+      });
     }
+  }
 
-    uploadShadowWorkBuf(map);
+  function scheduleRebuildShadowDecals(map) {
+    if (!map || map._w3sDead || map._w3sShadowRebuildScheduled) return;
+    map._w3sShadowRebuildScheduled = true;
+    Promise.resolve().then(() => {
+      map._w3sShadowRebuildScheduled = false;
+      if (!map._w3sDead) {
+        rebuildDynamicUnitShadowDecals(map);
+      }
+    });
   }
 
   function rebuildDynamicUnitShadowDecals(map) {
@@ -2526,6 +2695,24 @@ void main() {
       batch.dirty = true;
     }
 
+    // If war3map.shd was loaded before units/doodads finished populating, re-check once so any old synthetic 0xFF disks are wiped
+    if (!map._w3sShdVerifiedAfterEntities && Array.isArray(map.units) && map.units.length > 0 && map.columns && map.rows) {
+      map._w3sShdVerifiedAfterEntities = true;
+      const shdFile = map.map && map.map.get("war3map.shd");
+      const shdW = (map.columns | 0) * 4;
+      const shdH = (map.rows | 0) * 4;
+      if (shdFile && shdW > 0 && shdH > 0) {
+        try {
+          const sb = shdFile.bytes();
+          if (sb && isSimulatedW3sShd(map, sb, shdW, shdH)) {
+            map._w3sShadowWorkBuf = null;
+            ensureLiveShadowWorkBuf(map);
+            uploadShadowWorkBuf(map);
+          }
+        } catch {}
+      }
+    }
+
     const overrides = (map.viewer && map.viewer._w3sObjectOverrides) || window._w3sObjectOverrides || null;
 
     if (Array.isArray(map.units)) {
@@ -2535,7 +2722,7 @@ void main() {
         if (!id || id === "sloc") continue;
         const t = u.row || getRowCaseInsensitive(map.unitsData, id);
         if (!t) continue;
-        const ov = overrides && overrides[id];
+        const ov = findClientObjectOverride(overrides, id);
         const spec = map.getEntityPathingSpec ? map.getEntityPathingSpec("unit", id) : null;
         const isBldg = !!(spec && spec.isBuilding);
 
@@ -2545,64 +2732,33 @@ void main() {
         const unitSh = !isBldg && ov && ov.shadowTex ? ov.shadowTex : readSlkStr(t, "unitshadow");
         const bldgSh = isBldg && ov && ov.shadowTex ? ov.shadowTex : readSlkStr(t, "buildingshadow");
 
-        if (!isDisabledShadowStr(unitSh)) {
+        if (!isDisabledShadowStr(bldgSh)) {
+          emitBuildingOrDestructibleShadow(map, bldgSh, u.dooUnit.location[0], u.dooUnit.location[1], 0.48);
+        } else if (!isDisabledShadowStr(unitSh)) {
           const w = (readSlkNum(t, "shadoww") || 120) * n;
           const h = (readSlkNum(t, "shadowh") || 120) * a;
           const sx = readSlkNum(t, "shadowx") * n;
           const sy = readSlkNum(t, "shadowy") * a;
           const cx = u.dooUnit.location[0] + 0.5 * w - sx;
           const cy = u.dooUnit.location[1] + 0.5 * h - sy;
-          proto.addShadowDecal.call(map, `ReplaceableTextures\\Shadows\\${unitSh}.blp`, cx, cy, w, h, 0.62);
-        } else if (!isDisabledShadowStr(bldgSh)) {
-          const texPath = `ReplaceableTextures\\Shadows\\${bldgSh}.blp`;
-          const key = texPath.toLowerCase();
-          let dims = BUILDING_SHADOW_DIM_CACHE.get(key);
-          if (!dims) {
-            const existingBatch = map.shadowBatches.get(texPath);
-            if (existingBatch && existingBatch.texture && existingBatch.texture.width > 0) {
-              dims = { w: existingBatch.texture.width, h: existingBatch.texture.height };
-              BUILDING_SHADOW_DIM_CACHE.set(key, dims);
-            }
-          }
-          if (dims) {
-            const w = 32 * dims.w * n;
-            const h = 32 * dims.h * a;
-            proto.addShadowDecal.call(map, texPath, u.dooUnit.location[0], u.dooUnit.location[1], w, h, 0.48);
-          } else {
-            // Render proportional fallback immediately and refresh with exact BLP dimensions once loaded
-            proto.addShadowDecal.call(map, texPath, u.dooUnit.location[0], u.dooUnit.location[1], 320 * n, 320 * a, 0.48);
-            if (!BUILDING_SHADOW_DIM_PENDING.has(key) && typeof map.load === "function") {
-              BUILDING_SHADOW_DIM_PENDING.add(key);
-              map.load(texPath).then((tex) => {
-                BUILDING_SHADOW_DIM_PENDING.delete(key);
-                if (tex && tex.width > 0 && tex.height > 0) {
-                  BUILDING_SHADOW_DIM_CACHE.set(key, { w: tex.width, h: tex.height });
-                  rebuildDynamicUnitShadowDecals(map);
-                }
-              }).catch(() => {
-                BUILDING_SHADOW_DIM_PENDING.delete(key);
-              });
-            }
-          }
+          emitAuthenticShadowDecal(map, `ReplaceableTextures\\Shadows\\${unitSh}.blp`, cx, cy, w, h, 0.58);
         }
       }
     }
 
-    if (!map._mapHasShdFile && Array.isArray(map.doodads)) {
+    if (Array.isArray(map.doodads)) {
       for (const d of map.doodads) {
-        if (!d || !d.dooDoodad) continue;
-        const t = d.row || getRowCaseInsensitive(map.doodadsData, d.dooDoodad.id);
+        if (!d || !d.dooDoodad || d.dooDoodad.life === 0) continue;
+        const id = d.dooDoodad.id;
+        if (!id) continue;
+        const t = d.row || getRowCaseInsensitive(map.doodadsData, id);
         if (!t) continue;
-        const o = d.dooDoodad.scale[0] || 1;
-        const l = d.dooDoodad.scale[1] || 1;
-        const isDest = !!readSlkStr(t, "destructableid");
-        const u = readSlkStr(t, "shadow");
-        if (isDisabledShadowStr(u)) continue;
-        if (isDest && d.dooDoodad.life === 0) {
-          proto.addShadowDecal.call(map, "ReplaceableTextures\\Shadows\\Shadow.blp", d.dooDoodad.location[0] + 8 * o, d.dooDoodad.location[1] + 8 * l, 75 * o, 75 * l, 0.42);
-        } else {
-          proto.addShadowDecal.call(map, `ReplaceableTextures\\Shadows\\${u}.blp`, d.dooDoodad.location[0] + 18 * o, d.dooDoodad.location[1] + 18 * l, 240 * o, 240 * l, 0.46);
-        }
+        const ov = findClientObjectOverride(overrides, id);
+        const isDest = !!(ov ? ov.isDestructible : readSlkStr(t, "destructableid"));
+        if (!isDest) continue;
+        const sh = (ov && ov.shadowTex) ? ov.shadowTex : readSlkStr(t, "shadow");
+        if (isDisabledShadowStr(sh) || sh === "1") continue;
+        emitBuildingOrDestructibleShadow(map, sh, d.dooDoodad.location[0], d.dooDoodad.location[1], 0.48);
       }
     }
   }
@@ -2729,6 +2885,23 @@ void main() {
     }
   }
 
+  const origLoadDoodads = proto.loadDoodadsAndDestructibles;
+  proto.loadDoodadsAndDestructibles = function () {
+    if (!this._w3sDoodadsHooked && Array.isArray(this.doodads)) {
+      this._w3sDoodadsHooked = true;
+      const self = this;
+      const origPushD = this.doodads.push.bind(this.doodads);
+      this.doodads.push = function (...items) {
+        const res = origPushD(...items);
+        scheduleRebuildShadowDecals(self);
+        return res;
+      };
+    }
+    const r = origLoadDoodads.apply(this, arguments);
+    scheduleRebuildShadowDecals(this);
+    return r;
+  };
+
   const origLoadUnits = proto.loadUnitsAndItems;
   proto.loadUnitsAndItems = function () {
     if (!this._w3sUnitsHooked && Array.isArray(this.units)) {
@@ -2740,10 +2913,14 @@ void main() {
           applyUnitAnimProps(self, item);
           addUnitUberSplat(self, item);
         }
-        return origPush(...items);
+        const res = origPush(...items);
+        scheduleRebuildShadowDecals(self);
+        return res;
       };
     }
-    return origLoadUnits.apply(this, arguments);
+    const r = origLoadUnits.apply(this, arguments);
+    scheduleRebuildShadowDecals(this);
+    return r;
   };
 
   // Wrap live unit & doodad mutations so UberSplats, Shadows, and Pathing update live (including Undo/Redo!)
@@ -2752,9 +2929,7 @@ void main() {
     const res = origAddLiveUnit ? origAddLiveUnit.apply(this, arguments) : undefined;
     if (spec) {
       const loc = [spec.x, spec.y, spec.z || 0];
-      const shProf = getEntityStaticShadowProfile(this, "unit", spec.id, loc, spec.scale || 1, 100);
-      if (shProf) refreshEntityStaticShadow(this, null, shProf);
-      else rebuildDynamicUnitShadowDecals(this);
+      rebuildDynamicUnitShadowDecals(this);
       const box = snapshotEntityFootprint(this, "unit", spec.id, loc);
       if (box) this.syncLiveWpmBox(box, null);
     }
@@ -2776,10 +2951,7 @@ void main() {
     if (existing && existing.dooUnit) {
       const newLoc = existing.dooUnit.location;
       updateUnitUberSplatLocation(this, creationNumber, newLoc[0], newLoc[1]);
-      const oldProf = oldDoo ? getEntityStaticShadowProfile(this, "unit", oldDoo.id, [oldDoo.x, oldDoo.y, 0], oldDoo.scale, 100) : null;
-      const newProf = getEntityStaticShadowProfile(this, "unit", existing.dooUnit.id, newLoc, existing.dooUnit.scale[0] || 1, 100);
-      if (oldProf || newProf) refreshEntityStaticShadow(this, oldProf, newProf);
-      else rebuildDynamicUnitShadowDecals(this);
+      rebuildDynamicUnitShadowDecals(this);
       const oldBox = oldDoo ? snapshotEntityFootprint(this, "unit", oldDoo.id, [oldDoo.x, oldDoo.y, 0]) : null;
       const newBox = snapshotEntityFootprint(this, "unit", existing.dooUnit.id, newLoc);
       this.syncLiveWpmBox(oldBox, newBox);
@@ -2801,9 +2973,7 @@ void main() {
 
     removeUnitUberSplat(this, creationNumber);
     if (oldDoo) {
-      const oldProf = getEntityStaticShadowProfile(this, "unit", oldDoo.id, [oldDoo.x, oldDoo.y, 0], oldDoo.scale, 100);
-      if (oldProf) refreshEntityStaticShadow(this, oldProf, null);
-      else rebuildDynamicUnitShadowDecals(this);
+      rebuildDynamicUnitShadowDecals(this);
       const oldBox = snapshotEntityFootprint(this, "unit", oldDoo.id, [oldDoo.x, oldDoo.y, 0]);
       this.syncLiveWpmBox(oldBox, null);
     }
@@ -2815,9 +2985,7 @@ void main() {
     const res = origAddLiveDoodad ? origAddLiveDoodad.apply(this, arguments) : undefined;
     if (spec) {
       const loc = [spec.x, spec.y, spec.z || 0];
-      const shProf = getEntityStaticShadowProfile(this, "doodad", spec.id, loc, spec.scale || 1, spec.life ?? 100);
-      if (shProf) refreshEntityStaticShadow(this, null, shProf);
-      else rebuildDynamicUnitShadowDecals(this);
+      rebuildDynamicUnitShadowDecals(this);
       const box = snapshotEntityFootprint(this, "doodad", spec.id, loc);
       if (box) this.syncLiveWpmBox(box, null);
     }
@@ -2861,10 +3029,7 @@ void main() {
 
     if (existing && existing.dooDoodad) {
       const newLoc = existing.dooDoodad.location;
-      const oldProf = oldDoo ? getEntityStaticShadowProfile(this, "doodad", oldDoo.id, [oldDoo.x, oldDoo.y, 0], oldDoo.scale, oldDoo.life) : null;
-      const newProf = getEntityStaticShadowProfile(this, "doodad", existing.dooDoodad.id, newLoc, existing.dooDoodad.scale[0] || 1, existing.dooDoodad.life);
-      if (oldProf || newProf) refreshEntityStaticShadow(this, oldProf, newProf);
-      else rebuildDynamicUnitShadowDecals(this);
+      rebuildDynamicUnitShadowDecals(this);
       const oldBox = oldDoo ? snapshotEntityFootprint(this, "doodad", oldDoo.id, [oldDoo.x, oldDoo.y, 0]) : null;
       const newBox = snapshotEntityFootprint(this, "doodad", existing.dooDoodad.id, newLoc);
       this.syncLiveWpmBox(oldBox, newBox);
@@ -3025,9 +3190,7 @@ void main() {
     const res = origRemoveLiveDoodad ? origRemoveLiveDoodad.apply(this, arguments) : undefined;
 
     if (oldDoo) {
-      const oldProf = getEntityStaticShadowProfile(this, "doodad", oldDoo.id, [oldDoo.x, oldDoo.y, 0], oldDoo.scale, oldDoo.life);
-      if (oldProf) refreshEntityStaticShadow(this, oldProf, null);
-      else rebuildDynamicUnitShadowDecals(this);
+      rebuildDynamicUnitShadowDecals(this);
       const oldBox = snapshotEntityFootprint(this, "doodad", oldDoo.id, [oldDoo.x, oldDoo.y, 0]);
       this.syncLiveWpmBox(oldBox, null);
     }
@@ -3114,6 +3277,10 @@ void main() {
     const gl = this.viewer.gl;
     gl.disable(gl.CULL_FACE);
     gl.enable(gl.DEPTH_TEST);
+    if (this.viewer.shadowShader && this.viewer.shadowShader.uniforms) {
+      this.viewer.webgl.useShader(this.viewer.shadowShader);
+      setFogUniforms(gl, this.viewer.shadowShader.uniforms, this._w3sVisuals && this._w3sVisuals.fog);
+    }
     origRenderShadows.apply(this, arguments);
   };
 
@@ -3228,22 +3395,16 @@ void main() {
     }
   };
 
-  // 4f. Avoid doubled static doodad shadows when war3map.shd is already present,
-  // allow dynamic unit (0.62) & building (0.48) BLP shadow decals (never baked into war3map.shd),
-  // clamp oversized ShadowFlyer/custom decals, and skip sentinel invalid shadow names.
+  // 4f. Block viewer.min.js's internal un-anchored/simulated addShadowDecal calls;
+  // only allow authentic WC3 shadow decals emitted by rebuildDynamicUnitShadowDecals.
   const origAddShadowDecal = proto.addShadowDecal;
   proto.addShadowDecal = function (texPath, x, y, w, h, alpha) {
+    if (!this._w3sAllowShadowDecal) return;
     const cleaned = normalizeAssetPath(texPath);
     if (!cleaned) return;
-    // Skip invalid/disabled shadow filenames like ...\Shadows\none.blp or ...\Shadows\_.blp
-    if (/(?:^|[\\/])(?:none|_|0)\.blp$/i.test(cleaned)) return;
-    // Moving units pass alpha === 0.62; buildings pass 0.48 (rendered dynamically via buildingShadow BLP);
-    // static doodads/destructibles pass <= 0.46 (already baked into war3map.shd when _mapHasShdFile is true).
-    if (this._mapHasShdFile && alpha < 0.47) {
-      return;
-    }
-    const clampedW = Math.min(w, 512);
-    const clampedH = Math.min(h, 512);
+    if (/(?:^|[\\/])(?:none|_|0|1)\.blp$/i.test(cleaned)) return;
+    const clampedW = Math.min(w, 768);
+    const clampedH = Math.min(h, 768);
     return origAddShadowDecal.call(this, cleaned, x, y, clampedW, clampedH, alpha);
   };
 

@@ -64,6 +64,15 @@ public static class PathingService
     /// </summary>
     public static void ClearCache() => PathTextureCache.Clear();
 
+    private static readonly HashSet<string> KnownStandardBuildingRawcodes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "ngol", "egol", "ugol", "nmer", "ntav", "ngme", "ngad", "nmg0", "nmg1", "nfh0", "nfh1", "nmr0", "ndfl", "nbse", "nshp", "nwgt",
+        "htow", "hkee", "hcas", "hbar", "hbla", "halt", "harm", "hars", "hlum", "hhou", "hwtw", "hgtw", "hctw", "hatw", "hvlt", "hgra", "hshy",
+        "ogre", "ostr", "ofrt", "obar", "ofor", "oalt", "obea", "osld", "otto", "ovln", "otrb", "owtw", "oshy",
+        "unpl", "unp1", "unp2", "usep", "ugrv", "uaod", "utod", "uslh", "ubon", "utom", "uzig", "uzg1", "uzg2", "ushp",
+        "etol", "etoa", "etoe", "eaom", "eaow", "eaol", "eaoe", "edob", "emow", "etrp", "eden", "eshy"
+    };
+
     /// <summary>
     /// Resolves whether a unit rawcode (base or customized in the map) is a building.
     /// </summary>
@@ -102,7 +111,7 @@ public static class PathingService
                 return true;
         }
 
-        return false;
+        return KnownStandardBuildingRawcodes.Contains(rawcode.Trim());
     }
 
     /// <summary>
@@ -774,7 +783,9 @@ public static class PathingService
 
             string shadowTex = isBldg
                 ? ResolveObjectField(obj.Rawcode, false, project, baseData, "ushb", "buildingShadow")
-                : (!isDoodadOrDest ? ResolveObjectField(obj.Rawcode, false, project, baseData, "ushu", "unitShadow") : string.Empty);
+                : (isDest
+                    ? ResolveObjectField(obj.Rawcode, true, project, baseData, "bshd", "shadow")
+                    : (!isDoodadOrDest ? ResolveObjectField(obj.Rawcode, false, project, baseData, "ushu", "unitShadow") : string.Empty));
 
             string animProps = !isDoodadOrDest && obj.Category == W3ObjectCategory.Units
                 ? ResolveObjectField(obj.Rawcode, false, project, baseData, "uani", "animProps")
