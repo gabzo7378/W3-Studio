@@ -440,44 +440,393 @@
                                 </Grid>
                             </Border>
 
-                            <!-- Tarjeta Simuladora de Lobby de Warcraft III -->
-                            <Border Background="#0B0F17" BorderBrush="{DynamicResource Win10DarkBorder}" BorderThickness="1" CornerRadius="4" Padding="14">
-                                <Viewbox Stretch="Uniform" StretchDirection="DownOnly">
-                                    <Grid HorizontalAlignment="Center" VerticalAlignment="Center">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="Auto"/>
-                                            <ColumnDefinition Width="20"/>
-                                            <ColumnDefinition Width="250"/>
-                                        </Grid.ColumnDefinitions>
+                            <!-- Simulador Auténtico de Sala de Espera (Battle.net / LAN Custom Game Lobby de Warcraft III) -->
+                            <Border Background="#0B0E14" BorderBrush="{DynamicResource Win10DarkBorder}" BorderThickness="1" CornerRadius="3" Padding="6">
+                                <Viewbox Stretch="Uniform">
+                                    <Grid x:Name="GridLobbySimulatorRoot" Width="680" Height="510" ClipToBounds="True">
+                                        <Grid.Resources>
+                                            <!-- Fondo de texto con sombra clásica WC3 -->
+                                            <DropShadowEffect x:Key="Wc3TextShadow" Color="#000000" BlurRadius="1" ShadowDepth="1" Direction="315" Opacity="0.95"/>
 
-                                        <!-- Recuadro Principal 256x256 en Sala de Espera -->
-                                        <StackPanel Grid.Column="0" HorizontalAlignment="Center">
-                                            <TextBlock Text="VISTA EN SALA DE ESPERA" Foreground="#E0C068" FontWeight="Bold" FontSize="11" HorizontalAlignment="Center" Margin="0,0,0,6"/>
-                                            <Border Width="264" Height="264" Background="#05070B" BorderBrush="#B8923A" BorderThickness="3" CornerRadius="3" Padding="2">
-                                                <Image x:Name="ImgMapPreviewLarge" Width="256" Height="256" Stretch="Fill" RenderOptions.BitmapScalingMode="HighQuality"/>
-                                            </Border>
-                                            <TextBlock x:Name="TxtPreviewResolutionBadge" Text="Resolución Salida: 128 × 128 px" Foreground="#98A2B3" FontSize="11" HorizontalAlignment="Center" Margin="0,6,0,0"/>
-                                        </StackPanel>
+                                            <!-- Pincel metálico con remaches horizontales para bordes superior/inferior -->
+                                            <DrawingBrush x:Key="Wc3IronRivetH" TileMode="Tile" Viewport="0,0,26,6" ViewportUnits="Absolute">
+                                                <DrawingBrush.Drawing>
+                                                    <DrawingGroup>
+                                                        <GeometryDrawing>
+                                                            <GeometryDrawing.Brush>
+                                                                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                                                    <GradientStop Color="#4D5463" Offset="0"/>
+                                                                    <GradientStop Color="#2B303A" Offset="0.5"/>
+                                                                    <GradientStop Color="#14171D" Offset="1"/>
+                                                                </LinearGradientBrush>
+                                                            </GeometryDrawing.Brush>
+                                                            <GeometryDrawing.Geometry>
+                                                                <RectangleGeometry Rect="0,0,26,6"/>
+                                                            </GeometryDrawing.Geometry>
+                                                        </GeometryDrawing>
+                                                        <GeometryDrawing Brush="#0A0C10">
+                                                            <GeometryDrawing.Geometry>
+                                                                <EllipseGeometry Center="13.5,3.4" RadiusX="1.8" RadiusY="1.8"/>
+                                                            </GeometryDrawing.Geometry>
+                                                        </GeometryDrawing>
+                                                        <GeometryDrawing Brush="#9AA3B5">
+                                                            <GeometryDrawing.Geometry>
+                                                                <EllipseGeometry Center="13,2.8" RadiusX="1.3" RadiusY="1.3"/>
+                                                            </GeometryDrawing.Geometry>
+                                                        </GeometryDrawing>
+                                                    </DrawingGroup>
+                                                </DrawingBrush.Drawing>
+                                            </DrawingBrush>
 
-                                        <!-- Panel Derecho del Simulador: Datos del Mapa en Lobby + Miniatura 128x128 1:1 -->
-                                        <Border Grid.Column="2" Background="#121824" BorderBrush="#3A465E" BorderThickness="1" CornerRadius="4" Padding="14,12" VerticalAlignment="Center">
-                                            <StackPanel>
-                                                <TextBlock x:Name="TxtLobbySimMapName" Text="Bahía del botín" Foreground="#FFD700" FontWeight="Bold" FontSize="15" TextWrapping="Wrap" Margin="0,0,0,6"/>
+                                            <!-- Pincel metálico con remaches verticales para bordes izquierdo/derecho -->
+                                            <DrawingBrush x:Key="Wc3IronRivetV" TileMode="Tile" Viewport="0,0,6,26" ViewportUnits="Absolute">
+                                                <DrawingBrush.Drawing>
+                                                    <DrawingGroup>
+                                                        <GeometryDrawing>
+                                                            <GeometryDrawing.Brush>
+                                                                <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                                                                    <GradientStop Color="#4D5463" Offset="0"/>
+                                                                    <GradientStop Color="#2B303A" Offset="0.5"/>
+                                                                    <GradientStop Color="#14171D" Offset="1"/>
+                                                                </LinearGradientBrush>
+                                                            </GeometryDrawing.Brush>
+                                                            <GeometryDrawing.Geometry>
+                                                                <RectangleGeometry Rect="0,0,6,26"/>
+                                                            </GeometryDrawing.Geometry>
+                                                        </GeometryDrawing>
+                                                        <GeometryDrawing Brush="#0A0C10">
+                                                            <GeometryDrawing.Geometry>
+                                                                <EllipseGeometry Center="3.4,13.5" RadiusX="1.8" RadiusY="1.8"/>
+                                                            </GeometryDrawing.Geometry>
+                                                        </GeometryDrawing>
+                                                        <GeometryDrawing Brush="#9AA3B5">
+                                                            <GeometryDrawing.Geometry>
+                                                                <EllipseGeometry Center="2.8,13" RadiusX="1.3" RadiusY="1.3"/>
+                                                            </GeometryDrawing.Geometry>
+                                                        </GeometryDrawing>
+                                                    </DrawingGroup>
+                                                </DrawingBrush.Drawing>
+                                            </DrawingBrush>
 
-                                                <TextBlock Text="Jugadores Sugeridos:" Foreground="#8A94A6" FontSize="10.5"/>
-                                                <TextBlock x:Name="TxtLobbySimPlayers" Text="2 - 8 Jugadores" Foreground="#FFFFFF" FontWeight="SemiBold" FontSize="12" Margin="0,0,0,6" TextTrimming="CharacterEllipsis"/>
+                                            <!-- Gradiente oscuro de ranura estándar WC3 -->
+                                            <LinearGradientBrush x:Key="Wc3SlotDarkBg" StartPoint="0,0" EndPoint="0,1">
+                                                <GradientStop Color="#2D323D" Offset="0"/>
+                                                <GradientStop Color="#181B22" Offset="0.45"/>
+                                                <GradientStop Color="#0D0F14" Offset="1"/>
+                                            </LinearGradientBrush>
 
-                                                <TextBlock Text="Autor:" Foreground="#8A94A6" FontSize="10.5"/>
-                                                <TextBlock x:Name="TxtLobbySimAuthor" Text="Blizzard Entertainment" Foreground="#D0D7E2" FontSize="11.5" Margin="0,0,0,10" TextTrimming="CharacterEllipsis"/>
+                                            <!-- Gradiente interior ahumado de los paneles del Lobby -->
+                                            <RadialGradientBrush x:Key="Wc3LobbyPanelInterior" Center="0.5,0.35" GradientOrigin="0.5,0.25" RadiusX="0.85" RadiusY="0.85">
+                                                <GradientStop Color="#232836" Offset="0"/>
+                                                <GradientStop Color="#171B24" Offset="0.65"/>
+                                                <GradientStop Color="#10131B" Offset="1"/>
+                                            </RadialGradientBrush>
+                                        </Grid.Resources>
 
-                                                <Separator Background="#2A3446" Margin="0,0,0,10"/>
-
-                                                <TextBlock Text="Escala 1:1 Estándar (128×128):" Foreground="#E0C068" FontWeight="SemiBold" FontSize="11" Margin="0,0,0,6" HorizontalAlignment="Center"/>
-                                                <Border Width="132" Height="132" Background="#05070B" BorderBrush="#705A28" BorderThickness="2" HorizontalAlignment="Center">
-                                                    <Image x:Name="ImgMapPreviewActual128" Width="128" Height="128" Stretch="Fill" RenderOptions.BitmapScalingMode="HighQuality"/>
-                                                </Border>
-                                            </StackPanel>
+                                        <!-- Fondo metálico azul-pizarra característico de Frozen Throne Battle.net / LAN -->
+                                        <Border>
+                                            <Border.Background>
+                                                <LinearGradientBrush StartPoint="0,0" EndPoint="0.4,1">
+                                                    <GradientStop Color="#737B94" Offset="0"/>
+                                                    <GradientStop Color="#5C647D" Offset="0.45"/>
+                                                    <GradientStop Color="#474E64" Offset="0.8"/>
+                                                    <GradientStop Color="#666E87" Offset="1"/>
+                                                </LinearGradientBrush>
+                                            </Border.Background>
                                         </Border>
+
+                                        <!-- Cadenas metálicas superiores colgantes (como en la plantilla real de Warcraft III) -->
+                                        <Canvas IsHitTestVisible="False">
+                                            <!-- Cadena Izquierda 1 -->
+                                            <Rectangle Canvas.Left="76" Canvas.Top="0" Width="10" Height="16" Fill="#1B1F27" Stroke="#4B5261" StrokeThickness="1"/>
+                                            <Rectangle Canvas.Left="79" Canvas.Top="2" Width="4" Height="9" Fill="#0A0C10"/>
+                                            <Rectangle Canvas.Left="106" Canvas.Top="0" Width="10" Height="16" Fill="#1B1F27" Stroke="#4B5261" StrokeThickness="1"/>
+                                            <Rectangle Canvas.Left="109" Canvas.Top="2" Width="4" Height="9" Fill="#0A0C10"/>
+                                            <!-- Cadena Izquierda 2 -->
+                                            <Rectangle Canvas.Left="355" Canvas.Top="0" Width="10" Height="16" Fill="#1B1F27" Stroke="#4B5261" StrokeThickness="1"/>
+                                            <Rectangle Canvas.Left="358" Canvas.Top="2" Width="4" Height="9" Fill="#0A0C10"/>
+                                            <Rectangle Canvas.Left="385" Canvas.Top="0" Width="10" Height="16" Fill="#1B1F27" Stroke="#4B5261" StrokeThickness="1"/>
+                                            <Rectangle Canvas.Left="388" Canvas.Top="2" Width="4" Height="9" Fill="#0A0C10"/>
+                                            <!-- Cadena Derecha 1 -->
+                                            <Rectangle Canvas.Left="462" Canvas.Top="0" Width="10" Height="16" Fill="#1B1F27" Stroke="#4B5261" StrokeThickness="1"/>
+                                            <Rectangle Canvas.Left="465" Canvas.Top="2" Width="4" Height="9" Fill="#0A0C10"/>
+                                            <!-- Cadena Derecha 2 -->
+                                            <Rectangle Canvas.Left="566" Canvas.Top="0" Width="10" Height="16" Fill="#1B1F27" Stroke="#4B5261" StrokeThickness="1"/>
+                                            <Rectangle Canvas.Left="569" Canvas.Top="2" Width="4" Height="9" Fill="#0A0C10"/>
+                                            <Rectangle Canvas.Left="592" Canvas.Top="0" Width="10" Height="16" Fill="#1B1F27" Stroke="#4B5261" StrokeThickness="1"/>
+                                            <Rectangle Canvas.Left="595" Canvas.Top="2" Width="4" Height="9" Fill="#0A0C10"/>
+                                        </Canvas>
+
+                                        <!-- Layout Principal 2x2 de Warcraft III Lobby -->
+                                        <Grid Margin="9,12,9,9">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="416"/>
+                                                <ColumnDefinition Width="12"/>
+                                                <ColumnDefinition Width="234"/>
+                                            </Grid.ColumnDefinitions>
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="356"/>
+                                                <RowDefinition Height="11"/>
+                                                <RowDefinition Height="122"/>
+                                            </Grid.RowDefinitions>
+
+                                            <!-- ==================== PANEL SUPERIOR IZQUIERDO: FUERZAS Y JUGADORES ==================== -->
+                                            <Border Grid.Row="0" Grid.Column="0" Background="#090B0E" BorderBrush="#060709" BorderThickness="1.5" CornerRadius="2">
+                                                <Grid>
+                                                    <Rectangle VerticalAlignment="Top" Height="6" Fill="{StaticResource Wc3IronRivetH}"/>
+                                                    <Rectangle VerticalAlignment="Bottom" Height="6" Fill="{StaticResource Wc3IronRivetH}"/>
+                                                    <Rectangle HorizontalAlignment="Left" Width="6" Margin="0,6,0,6" Fill="{StaticResource Wc3IronRivetV}"/>
+                                                    <Rectangle HorizontalAlignment="Right" Width="6" Margin="0,6,0,6" Fill="{StaticResource Wc3IronRivetV}"/>
+
+                                                    <Border Margin="6" Background="{StaticResource Wc3LobbyPanelInterior}" BorderBrush="#080A0E" BorderThickness="1.5" Padding="6,4,6,5">
+                                                        <ScrollViewer VerticalScrollBarVisibility="Hidden" HorizontalScrollBarVisibility="Disabled">
+                                                            <ItemsControl x:Name="IcLobbyForces">
+                                                                <ItemsControl.ItemTemplate>
+                                                                    <DataTemplate>
+                                                                        <StackPanel Margin="0,0,0,5">
+                                                                            <!-- Nombre de la Fuerza en Dorado WC3 -->
+                                                                            <TextBlock Text="{Binding ForceName}"
+                                                                                       Foreground="#FCD312"
+                                                                                       FontSize="10.5"
+                                                                                       FontWeight="SemiBold"
+                                                                                       Margin="2,1,0,3"
+                                                                                       Effect="{StaticResource Wc3TextShadow}"/>
+                                                                            <!-- Ranuras de Jugadores de esta Fuerza -->
+                                                                            <ItemsControl ItemsSource="{Binding Slots}">
+                                                                                <ItemsControl.ItemTemplate>
+                                                                                    <DataTemplate>
+                                                                                        <Grid Margin="14,0,0,2.5" Height="20">
+                                                                                            <Grid.ColumnDefinitions>
+                                                                                                <ColumnDefinition Width="*"/>
+                                                                                                <ColumnDefinition Width="4"/>
+                                                                                                <ColumnDefinition Width="63"/>
+                                                                                                <ColumnDefinition Width="4"/>
+                                                                                                <ColumnDefinition Width="57"/>
+                                                                                                <ColumnDefinition Width="4"/>
+                                                                                                <ColumnDefinition Width="32"/>
+                                                                                                <ColumnDefinition Width="4"/>
+                                                                                                <ColumnDefinition Width="41"/>
+                                                                                                <ColumnDefinition Width="22"/>
+                                                                                            </Grid.ColumnDefinitions>
+
+                                                                                            <!-- Nombre del Jugador / Open / Computer -->
+                                                                                            <Border Grid.Column="0" Background="{StaticResource Wc3SlotDarkBg}" BorderBrush="#525A6B" BorderThickness="1" CornerRadius="2" Padding="5,0">
+                                                                                                <TextBlock Text="{Binding PlayerLabel}" Foreground="{Binding PlayerTextBrush}" FontSize="10" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Effect="{StaticResource Wc3TextShadow}"/>
+                                                                                            </Border>
+
+                                                                                            <!-- Raza -->
+                                                                                            <Border Grid.Column="2" Background="{StaticResource Wc3SlotDarkBg}" BorderBrush="#525A6B" BorderThickness="1" CornerRadius="2" Padding="4,0">
+                                                                                                <TextBlock Text="{Binding RaceLabel}" Foreground="#EAECEF" FontSize="9.5" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Effect="{StaticResource Wc3TextShadow}"/>
+                                                                                            </Border>
+
+                                                                                            <!-- Equipo (Resaltado Azul Battle.net si es slot activo) -->
+                                                                                            <Border Grid.Column="4" Background="{Binding InteractiveSlotBg}" BorderBrush="{Binding InteractiveSlotBorder}" BorderThickness="1" CornerRadius="2" Padding="4,0">
+                                                                                                <Grid>
+                                                                                                    <TextBlock Text="{Binding TeamLabel}" Foreground="#FFFFFF" FontSize="9.5" VerticalAlignment="Center" Effect="{StaticResource Wc3TextShadow}"/>
+                                                                                                    <TextBlock Text="▾" Foreground="#FCD312" FontSize="9" HorizontalAlignment="Right" VerticalAlignment="Center" Visibility="{Binding DropdownArrowVisibility}"/>
+                                                                                                </Grid>
+                                                                                            </Border>
+
+                                                                                            <!-- Color de Equipo Oficial WC3 -->
+                                                                                            <Border Grid.Column="6" Background="{Binding InteractiveSlotBg}" BorderBrush="{Binding InteractiveSlotBorder}" BorderThickness="1" CornerRadius="2" Padding="3,2">
+                                                                                                <Grid>
+                                                                                                    <Border Width="11" Height="11" Background="{Binding ColorBrush}" BorderBrush="#090B0E" BorderThickness="1" HorizontalAlignment="Left" VerticalAlignment="Center"/>
+                                                                                                    <TextBlock Text="▾" Foreground="#FCD312" FontSize="9" HorizontalAlignment="Right" VerticalAlignment="Center" Visibility="{Binding DropdownArrowVisibility}"/>
+                                                                                                </Grid>
+                                                                                            </Border>
+
+                                                                                            <!-- Handicap 100% -->
+                                                                                            <Border Grid.Column="8" Background="{Binding InteractiveSlotBg}" BorderBrush="{Binding InteractiveSlotBorder}" BorderThickness="1" CornerRadius="2" Padding="4,0">
+                                                                                                <Grid>
+                                                                                                    <TextBlock Text="{Binding HandicapLabel}" Foreground="#FFFFFF" FontSize="9.5" VerticalAlignment="Center" Effect="{StaticResource Wc3TextShadow}"/>
+                                                                                                    <TextBlock Text="▾" Foreground="#FCD312" FontSize="9" HorizontalAlignment="Right" VerticalAlignment="Center" Visibility="{Binding DropdownArrowVisibility}"/>
+                                                                                                </Grid>
+                                                                                            </Border>
+
+                                                                                            <!-- Ping opcional (estilo Battle.net / Hostbot) -->
+                                                                                            <TextBlock Grid.Column="9" Text="{Binding PingText}" Foreground="{Binding PingBrush}" FontSize="9.5" HorizontalAlignment="Right" VerticalAlignment="Center" Effect="{StaticResource Wc3TextShadow}"/>
+                                                                                        </Grid>
+                                                                                    </DataTemplate>
+                                                                                </ItemsControl.ItemTemplate>
+                                                                            </ItemsControl>
+                                                                        </StackPanel>
+                                                                    </DataTemplate>
+                                                                </ItemsControl.ItemTemplate>
+                                                            </ItemsControl>
+                                                        </ScrollViewer>
+                                                    </Border>
+                                                </Grid>
+                                            </Border>
+
+                                            <!-- ==================== PANEL INFERIOR IZQUIERDO: CHAT DEL LOBBY ==================== -->
+                                            <Border Grid.Row="2" Grid.Column="0" Background="#090B0E" BorderBrush="#060709" BorderThickness="1.5" CornerRadius="2">
+                                                <Grid>
+                                                    <Rectangle VerticalAlignment="Top" Height="6" Fill="{StaticResource Wc3IronRivetH}"/>
+                                                    <Rectangle VerticalAlignment="Bottom" Height="6" Fill="{StaticResource Wc3IronRivetH}"/>
+                                                    <Rectangle HorizontalAlignment="Left" Width="6" Margin="0,6,0,6" Fill="{StaticResource Wc3IronRivetV}"/>
+                                                    <Rectangle HorizontalAlignment="Right" Width="6" Margin="0,6,0,6" Fill="{StaticResource Wc3IronRivetV}"/>
+
+                                                    <Border Margin="6" Background="{StaticResource Wc3LobbyPanelInterior}" BorderBrush="#080A0E" BorderThickness="1.5" Padding="6,5">
+                                                        <DockPanel>
+                                                            <!-- Barra de entrada de chat -->
+                                                            <Border DockPanel.Dock="Bottom" Height="20" Background="#090B0F" BorderBrush="#464E5E" BorderThickness="1" CornerRadius="1" Padding="5,0" Margin="0,4,0,0">
+                                                                <TextBlock Text="" Foreground="#C6CCD8" FontSize="9.5" VerticalAlignment="Center"/>
+                                                            </Border>
+                                                            <!-- Mensajes del Lobby -->
+                                                            <TextBlock x:Name="TxtLobbyChatLog"
+                                                                       Text="Player 1 has joined the game.&#10;Player 2 has joined the game."
+                                                                       Foreground="#A6AAB6"
+                                                                       FontSize="9.5"
+                                                                       LineHeight="13"
+                                                                       TextWrapping="Wrap"
+                                                                       VerticalAlignment="Top"
+                                                                       Effect="{StaticResource Wc3TextShadow}"/>
+                                                        </DockPanel>
+                                                    </Border>
+                                                </Grid>
+                                            </Border>
+
+                                            <!-- ==================== PANEL SUPERIOR DERECHO: MAP PREVIEW (war3mapPreview.tga) ==================== -->
+                                            <Border Grid.Row="0" Grid.Column="2" Background="#090B0E" BorderBrush="#060709" BorderThickness="1.5" CornerRadius="2">
+                                                <Grid>
+                                                    <Rectangle VerticalAlignment="Top" Height="6" Fill="{StaticResource Wc3IronRivetH}"/>
+                                                    <Rectangle VerticalAlignment="Bottom" Height="6" Fill="{StaticResource Wc3IronRivetH}"/>
+                                                    <Rectangle HorizontalAlignment="Left" Width="6" Margin="0,6,0,6" Fill="{StaticResource Wc3IronRivetV}"/>
+                                                    <Rectangle HorizontalAlignment="Right" Width="6" Margin="0,6,0,6" Fill="{StaticResource Wc3IronRivetV}"/>
+
+                                                    <Border Margin="6" Background="{StaticResource Wc3LobbyPanelInterior}" BorderBrush="#080A0E" BorderThickness="1.5" Padding="10,7,10,6">
+                                                        <DockPanel>
+                                                            <!-- Etiqueta sutil inferior de resolución real -->
+                                                            <TextBlock DockPanel.Dock="Bottom"
+                                                                       x:Name="TxtPreviewResolutionBadge"
+                                                                       Text="war3mapPreview.tga • 128 × 128 px (TGA 24-bit)"
+                                                                       Foreground="#6D758A"
+                                                                       FontSize="8.5"
+                                                                       HorizontalAlignment="Center"
+                                                                       Margin="0,4,0,0"/>
+
+                                                            <StackPanel>
+                                                                <!-- Fila 1: Game Name -->
+                                                                <Grid Margin="0,0,0,8">
+                                                                    <Grid.ColumnDefinitions>
+                                                                        <ColumnDefinition Width="Auto"/>
+                                                                        <ColumnDefinition Width="*"/>
+                                                                    </Grid.ColumnDefinitions>
+                                                                    <TextBlock Grid.Column="0" Text="Game Name:" Foreground="#FCD312" FontSize="10.5" Effect="{StaticResource Wc3TextShadow}"/>
+                                                                    <TextBlock Grid.Column="1" x:Name="TxtLobbySimGameName" Text="W3 Studio Custom Game" Foreground="#F0F2F7" FontSize="10.5" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" Margin="6,0,0,0" Effect="{StaticResource Wc3TextShadow}"/>
+                                                                </Grid>
+
+                                                                <!-- Fila 2: Insignia WC3 + Nombre del Mapa + Pergamino -->
+                                                                <Grid HorizontalAlignment="Center" Margin="0,0,0,7" MaxWidth="198">
+                                                                    <Grid.ColumnDefinitions>
+                                                                        <ColumnDefinition Width="Auto"/>
+                                                                        <ColumnDefinition Width="*"/>
+                                                                        <ColumnDefinition Width="Auto"/>
+                                                                    </Grid.ColumnDefinitions>
+
+                                                                    <!-- Insignia Dorada Clásica de Mapa Battle.net -->
+                                                                    <Canvas Grid.Column="0" Width="13" Height="13" VerticalAlignment="Center" Margin="0,0,4,0">
+                                                                        <Ellipse Width="13" Height="13" Fill="#2A200D" Stroke="#D8AA3C" StrokeThickness="1.4"/>
+                                                                        <Ellipse Canvas.Left="2.5" Canvas.Top="2.5" Width="8" Height="8" Fill="#E8BE4A" Stroke="#5C4012" StrokeThickness="0.8"/>
+                                                                        <Polygon Points="6.5,3.2 7.5,5.5 9.8,5.8 8.0,7.2 8.5,9.5 6.5,8.2 4.5,9.5 5.0,7.2 3.2,5.8 5.5,5.5" Fill="#3B2407"/>
+                                                                    </Canvas>
+
+                                                                    <!-- Nombre del Mapa (soporta códigos de color |cAARRGGBB) -->
+                                                                    <TextBlock Grid.Column="1"
+                                                                               x:Name="TxtLobbySimMapName"
+                                                                               Text="Mi Mapa Personalizado"
+                                                                               Foreground="#EAECEF"
+                                                                               FontSize="10.5"
+                                                                               FontWeight="SemiBold"
+                                                                               VerticalAlignment="Center"
+                                                                               TextTrimming="CharacterEllipsis"
+                                                                               Effect="{StaticResource Wc3TextShadow}"/>
+
+                                                                    <!-- Icono de Pergamino de Descripción -->
+                                                                    <Canvas Grid.Column="2" Width="13" Height="13" VerticalAlignment="Center" Margin="5,0,0,0">
+                                                                        <Path Data="M 2,1 L 10,1 C 11,1 11.5,2 11,3 L 10.5,10.5 C 10.5,11.5 9.5,12 8.5,12 L 1.5,12 C 1,12 1,11 1.5,10 L 2,2 Z"
+                                                                              Fill="#DFC68A" Stroke="#5E4620" StrokeThickness="1"/>
+                                                                        <Line X1="3.5" Y1="4.2" X2="8.8" Y2="4.2" Stroke="#7D5E2C" StrokeThickness="0.9"/>
+                                                                        <Line X1="3.3" Y1="6.7" X2="8.6" Y2="6.7" Stroke="#7D5E2C" StrokeThickness="0.9"/>
+                                                                        <Line X1="3.1" Y1="9.2" X2="7.5" Y2="9.2" Stroke="#7D5E2C" StrokeThickness="0.9"/>
+                                                                    </Canvas>
+                                                                </Grid>
+
+                                                                <!-- Fila 3: CUADRO CENTRAL war3mapPreview.tga CON MARCO METÁLICO Y REMACHES LATERALES -->
+                                                                <Grid Width="170" Height="156" HorizontalAlignment="Center" Margin="0,0,0,10">
+                                                                    <!-- Remache diamante metálico izquierdo -->
+                                                                    <Polygon Points="0,78 7,71 10,78 7,85" Fill="#4E5566" Stroke="#0A0C10" StrokeThickness="1" HorizontalAlignment="Left"/>
+                                                                    <!-- Remache diamante metálico derecho -->
+                                                                    <Polygon Points="170,78 163,71 160,78 163,85" Fill="#4E5566" Stroke="#0A0C10" StrokeThickness="1" HorizontalAlignment="Left"/>
+
+                                                                    <!-- Marco Cuadrado 1:1 Auténtico de Warcraft III -->
+                                                                    <Border Width="154" Height="154" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                                            Background="#05070B" BorderBrush="#464E5E" BorderThickness="2" CornerRadius="1">
+                                                                        <Border BorderBrush="#0B0D12" BorderThickness="2">
+                                                                            <Image x:Name="ImgMapPreviewLarge" Width="146" Height="146" Stretch="Fill" RenderOptions.BitmapScalingMode="HighQuality"/>
+                                                                        </Border>
+                                                                    </Border>
+                                                                </Grid>
+
+                                                                <!-- Fila 4: Metadatos del Mapa (Suggested Players / Map Size / Tileset) -->
+                                                                <Grid Margin="2,0,2,0">
+                                                                    <Grid.ColumnDefinitions>
+                                                                        <ColumnDefinition Width="Auto"/>
+                                                                        <ColumnDefinition Width="*"/>
+                                                                    </Grid.ColumnDefinitions>
+                                                                    <Grid.RowDefinitions>
+                                                                        <RowDefinition Height="Auto"/>
+                                                                        <RowDefinition Height="Auto"/>
+                                                                        <RowDefinition Height="Auto"/>
+                                                                    </Grid.RowDefinitions>
+
+                                                                    <TextBlock Grid.Row="0" Grid.Column="0" Text="Suggested Players:" Foreground="#FCD312" FontSize="10" Margin="0,0,0,3" Effect="{StaticResource Wc3TextShadow}"/>
+                                                                    <TextBlock Grid.Row="0" Grid.Column="1" x:Name="TxtLobbySimPlayers" Text="2-8" Foreground="#F0F2F7" FontSize="10" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" Margin="6,0,0,3" Effect="{StaticResource Wc3TextShadow}"/>
+
+                                                                    <TextBlock Grid.Row="1" Grid.Column="0" Text="Map Size:" Foreground="#FCD312" FontSize="10" Margin="0,0,0,3" Effect="{StaticResource Wc3TextShadow}"/>
+                                                                    <TextBlock Grid.Row="1" Grid.Column="1" x:Name="TxtLobbySimMapSize" Text="Small" Foreground="#F0F2F7" FontSize="10" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" Margin="6,0,0,3" Effect="{StaticResource Wc3TextShadow}"/>
+
+                                                                    <TextBlock Grid.Row="2" Grid.Column="0" Text="Tileset:" Foreground="#FCD312" FontSize="10" Effect="{StaticResource Wc3TextShadow}"/>
+                                                                    <TextBlock Grid.Row="2" Grid.Column="1" x:Name="TxtLobbySimTileset" Text="Lordaeron Summer" Foreground="#F0F2F7" FontSize="10" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" Margin="6,0,0,0" Effect="{StaticResource Wc3TextShadow}"/>
+                                                                </Grid>
+                                                            </StackPanel>
+                                                        </DockPanel>
+                                                    </Border>
+                                                </Grid>
+                                            </Border>
+
+                                            <!-- ==================== PANEL INFERIOR DERECHO: BOTÓN CLÁSICO CANCEL ==================== -->
+                                            <Border Grid.Row="2" Grid.Column="2" Background="#090B0E" BorderBrush="#060709" BorderThickness="1.5" CornerRadius="2">
+                                                <Grid>
+                                                    <Rectangle VerticalAlignment="Top" Height="6" Fill="{StaticResource Wc3IronRivetH}"/>
+                                                    <Rectangle VerticalAlignment="Bottom" Height="6" Fill="{StaticResource Wc3IronRivetH}"/>
+                                                    <Rectangle HorizontalAlignment="Left" Width="6" Margin="0,6,0,6" Fill="{StaticResource Wc3IronRivetV}"/>
+                                                    <Rectangle HorizontalAlignment="Right" Width="6" Margin="0,6,0,6" Fill="{StaticResource Wc3IronRivetV}"/>
+
+                                                    <Border Margin="6" Background="{StaticResource Wc3LobbyPanelInterior}" BorderBrush="#080A0E" BorderThickness="1.5" Padding="10,8">
+                                                        <Border VerticalAlignment="Bottom" Height="28" Margin="0,0,0,6"
+                                                                Background="#090B10" BorderBrush="#495163" BorderThickness="1.5" CornerRadius="2" Padding="2">
+                                                            <Border BorderBrush="#3957E8" BorderThickness="1" CornerRadius="1">
+                                                                <Border.Background>
+                                                                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                                                        <GradientStop Color="#2135A8" Offset="0"/>
+                                                                        <GradientStop Color="#121F6E" Offset="0.48"/>
+                                                                        <GradientStop Color="#080F3E" Offset="1"/>
+                                                                    </LinearGradientBrush>
+                                                                </Border.Background>
+                                                                <TextBlock Text="Cancel"
+                                                                           Foreground="#FCD312"
+                                                                           FontSize="11.5"
+                                                                           FontWeight="SemiBold"
+                                                                           HorizontalAlignment="Center"
+                                                                           VerticalAlignment="Center"
+                                                                           Effect="{StaticResource Wc3TextShadow}"/>
+                                                            </Border>
+                                                        </Border>
+                                                    </Border>
+                                                </Grid>
+                                            </Border>
+                                        </Grid>
                                     </Grid>
                                 </Viewbox>
                             </Border>

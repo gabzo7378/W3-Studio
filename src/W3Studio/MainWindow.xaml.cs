@@ -90,6 +90,7 @@ public partial class MainWindow : Window
 
         Loaded += MainWindow_Loaded;
         Closing += MainWindow_Closing;
+        Activated += (_, _) => Map3DViewport?.SetRenderPaused(false);
     }
 
     private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
@@ -428,7 +429,6 @@ public partial class MainWindow : Window
                 _standaloneObjectEditorWindow = null;
                 Map3DViewport?.SetRenderPaused(false);
             };
-            Activated += (_, _) => Map3DViewport?.SetRenderPaused(false);
             Map3DViewport?.SetRenderPaused(true);
             _standaloneObjectEditorWindow.Show();
         }
@@ -495,9 +495,36 @@ public partial class MainWindow : Window
         OpenOrFocusObjectEditorWindow();
     }
 
-    private void OnObjectEditorDataChanged(W3ObjectEntry? _)
+    private void OnObjectEditorDataChanged(W3ObjectEntry? changedEntry)
     {
+        if (_currentProject != null)
+        {
+            foreach (var u in _currentProject.PlacedUnits)
+            {
+                if (u.Rawcode == "sloc") continue;
+                u.IsBuilding = PathingService.IsUnitBuilding(u.Rawcode, _currentProject, _baseDataService);
+                if (changedEntry != null && u.Rawcode.Equals(changedEntry.Rawcode, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(changedEntry.Name))
+                {
+                    u.Name = StripColorCodes(changedEntry.Name);
+                }
+            }
+            if (changedEntry != null)
+            {
+                foreach (var d in _currentProject.PlacedDoodads)
+                {
+                    if (d.Rawcode.Equals(changedEntry.Rawcode, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(changedEntry.Name))
+                    {
+                        d.Name = StripColorCodes(changedEntry.Name);
+                    }
+                }
+            }
+        }
         Sync3DPathingMetadata();
+        MapViewport?.MarkViewportDirty();
+        if (ImgSidebarMinimap != null && MapViewport != null)
+        {
+            ImgSidebarMinimap.Source = MapViewport.MinimapBitmap;
+        }
         RefreshToolPaletteList();
         UpdateTestButtonState();
     }
@@ -2526,6 +2553,7 @@ endlibrary
         }
 
         _isClosingConfirmed = true;
+        WpfGraphicsRecoveryService.MarkWindowClosing(this);
         PersistWorkspaceLayout();
 
         try

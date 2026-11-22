@@ -23,7 +23,25 @@ public sealed record ClientObjectPathingOverride(
     string RequirePlace,
     string UberSplat,
     string ShadowTex,
-    string AnimProps = "");
+    string AnimProps = "",
+    bool IsItem = false,
+    bool Walkable = false,
+    string ModelPath = "",
+    int NumVariations = 1,
+    float ModelScale = 1f,
+    float SelectionScale = 1f,
+    float MoveHeight = 0f,
+    int Red = 255,
+    int Green = 255,
+    int Blue = 255,
+    bool CustomTeamColor = false,
+    int TeamColor = -1,
+    float ShadowW = 0f,
+    float ShadowH = 0f,
+    float ShadowX = 0f,
+    float ShadowY = 0f,
+    int TexId = 0,
+    string TexFile = "");
 
 public sealed record PathingBrushDabResult(
     bool Modified,
@@ -145,11 +163,104 @@ public static class PathingService
             }
         }
 
-        var baseMeta = baseData?.GetBaseObject(rawcode);
+        var lookupKey = custom != null && !string.IsNullOrWhiteSpace(custom.BaseRawcode)
+            ? custom.BaseRawcode
+            : rawcode;
+        var baseMeta = baseData?.GetBaseObject(lookupKey) ?? baseData?.GetBaseObject(rawcode);
         if (baseMeta != null && baseMeta.DefaultFields.TryGetValue(slkColumnName, out var slkVal))
             return CleanSlkSentinel(slkVal);
 
         return string.Empty;
+    }
+
+    /// <summary>
+    /// Resolves an object field value without stripping "0" (needed for numeric fields such as RGB 0..255, teamColor 0, etc.).
+    /// </summary>
+    public static string ResolveObjectRawValue(
+        string rawcode,
+        bool isDoodadOrDestructible,
+        MapProject? project,
+        WarcraftBaseDataService? baseData,
+        string objectFieldId,
+        params string[] slkColumnNames)
+    {
+        if (string.IsNullOrWhiteSpace(rawcode))
+            return string.Empty;
+
+        var custom = project?.Objects.FirstOrDefault(o =>
+            o.Rawcode.Equals(rawcode, StringComparison.OrdinalIgnoreCase) &&
+            (isDoodadOrDestructible
+                ? o.Category is W3ObjectCategory.Doodads or W3ObjectCategory.Destructables
+                : o.Category is W3ObjectCategory.Units or W3ObjectCategory.Items));
+
+        if (custom != null)
+        {
+            var f = custom.Fields.FirstOrDefault(x => x.FieldId.Equals(objectFieldId, StringComparison.OrdinalIgnoreCase));
+            if (f != null)
+            {
+                var val = !string.IsNullOrWhiteSpace(f.RawValue) ? f.RawValue : f.ResolvedValue;
+                if (!string.IsNullOrWhiteSpace(val))
+                    return val.Trim();
+            }
+        }
+
+        var lookupKey = custom != null && !string.IsNullOrWhiteSpace(custom.BaseRawcode)
+            ? custom.BaseRawcode
+            : rawcode;
+        var baseMeta = baseData?.GetBaseObject(lookupKey) ?? baseData?.GetBaseObject(rawcode);
+        if (baseMeta != null)
+        {
+            foreach (var col in slkColumnNames)
+            {
+                if (!string.IsNullOrWhiteSpace(col) &&
+                    baseMeta.DefaultFields.TryGetValue(col, out var slkVal) &&
+                    !string.IsNullOrWhiteSpace(slkVal))
+                {
+                    return slkVal.Trim();
+                }
+            }
+        }
+
+        return string.Empty;
+    }
+
+    private static float ResolveObjectFloat(
+        string rawcode,
+        bool isDoodadOrDestructible,
+        MapProject? project,
+        WarcraftBaseDataService? baseData,
+        string objectFieldId,
+        float defaultValue,
+        params string[] slkColumnNames)
+    {
+        var raw = ResolveObjectRawValue(rawcode, isDoodadOrDestructible, project, baseData, objectFieldId, slkColumnNames);
+        if (!string.IsNullOrWhiteSpace(raw) &&
+            float.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) &&
+            float.IsFinite(parsed))
+        {
+            return parsed;
+        }
+        return defaultValue;
+    }
+
+    private static int ResolveObjectInt(
+        string rawcode,
+        bool isDoodadOrDestructible,
+        MapProject? project,
+        WarcraftBaseDataService? baseData,
+        string objectFieldId,
+        int defaultValue,
+        params string[] slkColumnNames)
+    {
+        var raw = ResolveObjectRawValue(rawcode, isDoodadOrDestructible, project, baseData, objectFieldId, slkColumnNames);
+        if (!string.IsNullOrWhiteSpace(raw))
+        {
+            if (int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedInt))
+                return parsedInt;
+            if (float.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsedFloat) && float.IsFinite(parsedFloat))
+                return (int)MathF.Round(parsedFloat);
+        }
+        return defaultValue;
     }
 
     private static string CleanSlkSentinel(string? value)
@@ -750,6 +861,8 @@ public static class PathingService
         {
             bool isDoodadOrDest = obj.Category is W3ObjectCategory.Doodads or W3ObjectCategory.Destructables;
             bool isDest = obj.Category == W3ObjectCategory.Destructables;
+            bool isDoodad = obj.Category == W3ObjectCategory.Doodads;
+            bool isItem = obj.Category == W3ObjectCategory.Items;
             bool isBldg = !isDoodadOrDest && obj.Category == W3ObjectCategory.Units && IsUnitBuilding(obj.Rawcode, project, baseData);
 
             string pathTex = isDoodadOrDest
@@ -764,10 +877,9 @@ public static class PathingService
                 ? string.Empty
                 : ResolveObjectField(obj.Rawcode, false, project, baseData, "umvt", "movetp");
 
-            string colStr = isDoodadOrDest
-                ? string.Empty
-                : ResolveObjectField(obj.Rawcode, false, project, baseData, "ucol", "collision");
-            float.TryParse(colStr, NumberStyles.Float, CultureInfo.InvariantCulture, out var collision);
+            float collision = isDoodadOrDest
+                ? 0f
+                : ResolveObjectFloat(obj.Rawcode, false, project, baseData, "ucol", 0f, "collision");
 
             string preventPlace = isDoodadOrDest
                 ? string.Empty
@@ -785,10 +897,97 @@ public static class PathingService
                 ? ResolveObjectField(obj.Rawcode, false, project, baseData, "ushb", "buildingShadow")
                 : (isDest
                     ? ResolveObjectField(obj.Rawcode, true, project, baseData, "bshd", "shadow")
-                    : (!isDoodadOrDest ? ResolveObjectField(obj.Rawcode, false, project, baseData, "ushu", "unitShadow") : string.Empty));
+                    : (!isDoodadOrDest && !isItem ? ResolveObjectField(obj.Rawcode, false, project, baseData, "ushu", "unitShadow") : string.Empty));
 
             string animProps = !isDoodadOrDest && obj.Category == W3ObjectCategory.Units
                 ? ResolveObjectField(obj.Rawcode, false, project, baseData, "uani", "animProps")
+                : string.Empty;
+
+            bool walkable = isDoodadOrDest &&
+                            ResolveObjectInt(obj.Rawcode, true, project, baseData, isDest ? "bwal" : "dwlk", 0, "walkable") > 0;
+
+            string modelFieldId = isDest ? "bfil" : (isDoodad ? "dfil" : (isItem ? "ifil" : "umdl"));
+            string modelPath = ResolveObjectField(obj.Rawcode, isDoodadOrDest, project, baseData, modelFieldId, "file");
+
+            int numVariations = isDoodadOrDest
+                ? Math.Clamp(ResolveObjectInt(obj.Rawcode, true, project, baseData, isDest ? "bvar" : "dvar", 1, "numVar"), 1, 16)
+                : 1;
+
+            float modelScale = isItem
+                ? Math.Clamp(ResolveObjectFloat(obj.Rawcode, false, project, baseData, "isca", 1f, "scale", "modelScale"), 0.05f, 20f)
+                : (isDoodad
+                    ? Math.Clamp(ResolveObjectFloat(obj.Rawcode, true, project, baseData, "ddes", 1f, "defScale"), 0.05f, 20f)
+                    : (isDest
+                        ? 1f
+                        : Math.Clamp(ResolveObjectFloat(obj.Rawcode, false, project, baseData, "usca", 1f, "modelScale", "scale"), 0.05f, 20f)));
+
+            float rawSelection = isItem
+                ? ResolveObjectFloat(obj.Rawcode, false, project, baseData, "issc", 1f, "selSize", "scale")
+                : (isDest
+                    ? ResolveObjectFloat(obj.Rawcode, true, project, baseData, "bsel",
+                        ResolveObjectFloat(obj.Rawcode, true, project, baseData, "bgsc", 1f, "selSize", "selcircsize"),
+                        "selcircsize", "selSize")
+                    : (isDoodad
+                        ? ResolveObjectFloat(obj.Rawcode, true, project, baseData, "dsel", 1f, "selSize")
+                        : ResolveObjectFloat(obj.Rawcode, false, project, baseData, "ussc", 1f, "scale")));
+            float selectionScale = rawSelection > 15f
+                ? Math.Clamp(rawSelection / 72f, 0.2f, 30f)
+                : Math.Clamp(rawSelection > 0.05f ? rawSelection : 1f, 0.2f, 30f);
+
+            float moveHeight = isDest
+                ? ResolveObjectFloat(obj.Rawcode, true, project, baseData, "bflo", 0f, "flyH")
+                : (!isDoodadOrDest && !isItem
+                    ? ResolveObjectFloat(obj.Rawcode, false, project, baseData, "umvh", 0f, "moveHeight")
+                    : 0f);
+
+            int red = isItem
+                ? Math.Clamp(ResolveObjectInt(obj.Rawcode, false, project, baseData, "iclr", 255, "colorR", "red"), 0, 255)
+                : (isDest
+                    ? Math.Clamp(ResolveObjectInt(obj.Rawcode, true, project, baseData, "bclr", 255, "colorR"), 0, 255)
+                    : (isDoodad
+                        ? Math.Clamp(ResolveObjectInt(obj.Rawcode, true, project, baseData, "dvr1", 255, "vertR01", "vertR"), 0, 255)
+                        : Math.Clamp(ResolveObjectInt(obj.Rawcode, false, project, baseData, "uclr", 255, "red", "colorR"), 0, 255)));
+
+            int green = isItem
+                ? Math.Clamp(ResolveObjectInt(obj.Rawcode, false, project, baseData, "iclg", 255, "colorG", "green"), 0, 255)
+                : (isDest
+                    ? Math.Clamp(ResolveObjectInt(obj.Rawcode, true, project, baseData, "bclg", 255, "colorG"), 0, 255)
+                    : (isDoodad
+                        ? Math.Clamp(ResolveObjectInt(obj.Rawcode, true, project, baseData, "dvg1", 255, "vertG01", "vertG"), 0, 255)
+                        : Math.Clamp(ResolveObjectInt(obj.Rawcode, false, project, baseData, "uclg", 255, "green", "colorG"), 0, 255)));
+
+            int blue = isItem
+                ? Math.Clamp(ResolveObjectInt(obj.Rawcode, false, project, baseData, "iclb", 255, "colorB", "blue"), 0, 255)
+                : (isDest
+                    ? Math.Clamp(ResolveObjectInt(obj.Rawcode, true, project, baseData, "bclb", 255, "colorB"), 0, 255)
+                    : (isDoodad
+                        ? Math.Clamp(ResolveObjectInt(obj.Rawcode, true, project, baseData, "dvb1", 255, "vertB01", "vertB"), 0, 255)
+                        : Math.Clamp(ResolveObjectInt(obj.Rawcode, false, project, baseData, "uclb", 255, "blue", "colorB"), 0, 255)));
+
+            bool customTeamColor = !isDoodadOrDest && !isItem &&
+                                   ResolveObjectInt(obj.Rawcode, false, project, baseData, "utcc", 0, "customTeamColor") == 1;
+            int teamColor = !isDoodadOrDest && !isItem
+                ? ResolveObjectInt(obj.Rawcode, false, project, baseData, "utco", -1, "teamColor")
+                : -1;
+
+            float shadowW = !isDoodadOrDest && !isItem
+                ? ResolveObjectFloat(obj.Rawcode, false, project, baseData, "ushw", 120f, "shadowW")
+                : 0f;
+            float shadowH = !isDoodadOrDest && !isItem
+                ? ResolveObjectFloat(obj.Rawcode, false, project, baseData, "ushh", 120f, "shadowH")
+                : 0f;
+            float shadowX = !isDoodadOrDest && !isItem
+                ? ResolveObjectFloat(obj.Rawcode, false, project, baseData, "ushx", 50f, "shadowX")
+                : 0f;
+            float shadowY = !isDoodadOrDest && !isItem
+                ? ResolveObjectFloat(obj.Rawcode, false, project, baseData, "ushy", 50f, "shadowY")
+                : 0f;
+
+            int texId = isDest
+                ? ResolveObjectInt(obj.Rawcode, true, project, baseData, "btxi", 0, "texID")
+                : 0;
+            string texFile = isDest
+                ? ResolveObjectField(obj.Rawcode, true, project, baseData, "btxf", "texFile")
                 : string.Empty;
 
             list.Add(new ClientObjectPathingOverride(
@@ -803,7 +1002,25 @@ public static class PathingService
                 requirePlace,
                 uberSplat,
                 shadowTex,
-                animProps));
+                animProps,
+                isItem,
+                walkable,
+                modelPath,
+                numVariations,
+                modelScale,
+                selectionScale,
+                moveHeight,
+                red,
+                green,
+                blue,
+                customTeamColor,
+                teamColor,
+                shadowW,
+                shadowH,
+                shadowX,
+                shadowY,
+                texId,
+                texFile));
         }
 
         return list;

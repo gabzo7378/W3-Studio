@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -13,12 +14,15 @@ namespace W3Studio.Services;
 
 /// <summary>
 /// Prevents WPF + WebView2 surface loss (solid grey/black window behind native WebView2 HWNDs) on hybrid Intel/NVIDIA
-/// Optimus GPUs when scrolling or switching between GPU-accelerated apps (Chrome, Discord, Explorer):
+/// Optimus GPUs when scrolling or switching between GPU-accelerated apps (Chrome, Discord, Explorer), and prevents
+/// closing any owned child/dialog window from dropping or minimizing the parent MainWindow behind other desktop windows:
 /// 1. Keeps WPF in hardware Direct3D mode by default (mixing GDI SoftwareOnly with a DirectComposition WebView2 child HWND
 ///    causes DWM to drop the parent window surface during scrolling).
 /// 2. Adds WS_CLIPCHILDREN | WS_CLIPSIBLINGS to every WPF top-level window HWND so WPF and WebView2 HWNDs never overwrite each other.
 /// 3. Disables Chromium's CalculateNativeWinOcclusion and DirectComposition video overlays in the shared CoreWebView2Environment.
 /// 4. Forces a Win32 RedrawWindow + InvalidateVisual whenever any W3 Studio window regains focus, restores, or finishes moving.
+/// 5. Restores and re-activates a child window's Owner BEFORE DestroyWindow and immediately after Closed so closing
+///    Object Editor / Trigger Editor / Map Preview / Loading Screen / dialogs never sends MainWindow behind other apps.
 /// </summary>
 public static class WpfGraphicsRecoveryService
 {
@@ -40,8 +44,32 @@ public static class WpfGraphicsRecoveryService
     private const uint RdwUpdateNow = 0x0100;
     private const uint RdwFrame = 0x0400;
 
+    private const uint SwpNoSize = 0x0001;
+    private const uint SwpNoMove = 0x0002;
+    private const uint SwpShowWindow = 0x0040;
+    private const int SwShowMaximized = 3;
+    private const int SwRestore = 9;
+
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool RedrawWindow(IntPtr hWnd, IntPtr lprcUpdate, IntPtr hrgnUpdate, uint flags);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool EnableWindow(IntPtr hWnd, bool bEnable);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool BringWindowToTop(IntPtr hWnd);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsIconic(IntPtr hWnd);
 
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtr", SetLastError = true)]
     private static extern IntPtr GetWindowLongPtr64(IntPtr hWnd, int nIndex);
@@ -55,10 +83,23 @@ public static class WpfGraphicsRecoveryService
     [DllImport("user32.dll", EntryPoint = "SetWindowLong", SetLastError = true)]
     private static extern int SetWindowLong32(IntPtr hWnd, int nIndex, int dwNewLong);
 
+    private sealed class WindowTrackState
+    {
+        public WindowState LastNonMinimizedState = WindowState.Normal;
+        public Window? LastKnownOwner;
+    }
+
     private static readonly object EnvLock = new();
     private static Task<CoreWebView2Environment>? _sharedWebView2EnvTask;
     private static bool _globalHooksInstalled;
-    private static readonly ConditionalWeakTable<Window, object> AttachedWindows = new();
+    private static readonly ConditionalWeakTable<Window, WindowTrackState> AttachedWindows = new();
+    private static readonly HashSet<Window> ClosingWindows = new();
+
+    public static void MarkWindowClosing(Window? window)
+    {
+        if (window != null)
+            ClosingWindows.Add(window);
+    }
 
     public static void ApplyRenderMode(bool useSafeSoftwareRendering)
     {
@@ -148,13 +189,57 @@ public static class WpfGraphicsRecoveryService
             return;
         if (AttachedWindows.TryGetValue(win, out _))
             return;
-        AttachedWindows.Add(win, new object());
+
+        var state = new WindowTrackState
+        {
+            LastNonMinimizedState = win.WindowState == WindowState.Minimized ? WindowState.Normal : win.WindowState,
+            LastKnownOwner = win.Owner
+        };
+        AttachedWindows.Add(win, state);
 
         win.Activated += (_, _) => ScheduleWindowRedraw(win);
         win.StateChanged += (_, _) =>
         {
             if (win.WindowState != WindowState.Minimized)
+            {
+                state.LastNonMinimizedState = win.WindowState;
                 ScheduleWindowRedraw(win);
+            }
+        };
+
+        win.Closing += (_, args) =>
+        {
+            if (args.Cancel)
+                return;
+
+            var owner = win.Owner ?? state.LastKnownOwner;
+            state.LastKnownOwner = owner;
+
+            // Before Win32 destroys this child HWND (while our process still holds foreground rights),
+            // make sure the Owner window is enabled, non-minimized, at top of Z-order, and foreground.
+            // This prevents the classic WPF + WebView2/ShowDialog bug where closing any child window
+            // drops MainWindow behind other desktop applications or leaves it minimized.
+            if (owner != null && CanRestoreOwner(owner))
+            {
+                RestoreAndFocusOwner(owner);
+            }
+        };
+
+        win.Closed += (_, _) =>
+        {
+            ClosingWindows.Remove(win);
+            var owner = win.Owner ?? state.LastKnownOwner;
+            if (owner != null && CanRestoreOwner(owner))
+            {
+                owner.Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
+                {
+                    if (CanRestoreOwner(owner))
+                    {
+                        RestoreAndFocusOwner(owner);
+                        ScheduleWindowRedraw(owner);
+                    }
+                }));
+            }
         };
 
         try
@@ -180,6 +265,47 @@ public static class WpfGraphicsRecoveryService
         catch (Exception ex)
         {
             AppLogger.Warn("WpfGraphicsRecovery.AttachHook", "Could not install HwndSource redraw hook.", ex);
+        }
+    }
+
+    private static bool CanRestoreOwner(Window owner)
+    {
+        return owner.IsLoaded
+               && owner.IsVisible
+               && !ClosingWindows.Contains(owner)
+               && !owner.Dispatcher.HasShutdownStarted
+               && !owner.Dispatcher.HasShutdownFinished;
+    }
+
+    private static void RestoreAndFocusOwner(Window owner)
+    {
+        try
+        {
+            var desiredState = WindowState.Normal;
+            if (AttachedWindows.TryGetValue(owner, out var ownerState))
+                desiredState = ownerState.LastNonMinimizedState;
+
+            var ownerHwnd = new WindowInteropHelper(owner).Handle;
+            if (owner.WindowState == WindowState.Minimized || (ownerHwnd != IntPtr.Zero && IsIconic(ownerHwnd)))
+            {
+                owner.WindowState = desiredState;
+                if (ownerHwnd != IntPtr.Zero)
+                    ShowWindow(ownerHwnd, desiredState == WindowState.Maximized ? SwShowMaximized : SwRestore);
+            }
+
+            if (ownerHwnd != IntPtr.Zero)
+            {
+                EnableWindow(ownerHwnd, true);
+                SetWindowPos(ownerHwnd, IntPtr.Zero, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpShowWindow);
+                BringWindowToTop(ownerHwnd);
+                SetForegroundWindow(ownerHwnd);
+            }
+
+            owner.Activate();
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("WpfGraphicsRecovery.RestoreOwner", "Failed to restore/focus owner window after child close.", ex);
         }
     }
 

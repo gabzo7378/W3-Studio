@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Microsoft.Win32;
@@ -21,6 +23,80 @@ public partial class MapMediaManagerWindow : Window
     {
         public string MpqPath { get; init; } = string.Empty;
         public string DisplayName { get; init; } = string.Empty;
+    }
+
+    private sealed class LobbyForceVm
+    {
+        public string ForceName { get; init; } = "Force 1";
+        public List<LobbyPlayerSlotVm> Slots { get; init; } = new();
+    }
+
+    private sealed class LobbyPlayerSlotVm
+    {
+        public string PlayerLabel { get; init; } = "Open";
+        public Brush PlayerTextBrush { get; init; } = Brushes.White;
+        public string RaceLabel { get; init; } = "Human";
+        public string TeamLabel { get; init; } = "Team 1";
+        public Brush ColorBrush { get; init; } = Brushes.Red;
+        public string HandicapLabel { get; init; } = "100%";
+        public string PingText { get; init; } = string.Empty;
+        public Brush PingBrush { get; init; } = new SolidColorBrush(Color.FromRgb(0x3C, 0xD9, 0x3C));
+        public Brush InteractiveSlotBg { get; init; } = Brushes.Black;
+        public Brush InteractiveSlotBorder { get; init; } = Brushes.Gray;
+        public Visibility DropdownArrowVisibility { get; init; } = Visibility.Collapsed;
+    }
+
+    private static readonly Color[] Wc3PlayerColors =
+    {
+        Color.FromRgb(0xFF, 0x03, 0x03), // 0 Red
+        Color.FromRgb(0x00, 0x42, 0xFF), // 1 Blue
+        Color.FromRgb(0x1C, 0xE6, 0xB9), // 2 Teal
+        Color.FromRgb(0x54, 0x00, 0x81), // 3 Purple
+        Color.FromRgb(0xFF, 0xFC, 0x00), // 4 Yellow
+        Color.FromRgb(0xFE, 0x8A, 0x0E), // 5 Orange
+        Color.FromRgb(0x20, 0xC0, 0x00), // 6 Green
+        Color.FromRgb(0xE5, 0x5B, 0xB0), // 7 Pink
+        Color.FromRgb(0x95, 0x96, 0x97), // 8 Gray
+        Color.FromRgb(0x7E, 0xBF, 0xF1), // 9 Light Blue
+        Color.FromRgb(0x10, 0x62, 0x46), // 10 Dark Green
+        Color.FromRgb(0x4E, 0x2A, 0x04), // 11 Brown
+    };
+
+    private static readonly Brush LobbyDarkSlotBrush = CreateFrozenVerticalGradient(
+        Color.FromRgb(0x2D, 0x32, 0x3D),
+        Color.FromRgb(0x18, 0x1B, 0x22),
+        Color.FromRgb(0x0D, 0x0F, 0x14));
+
+    private static readonly Brush LobbyBlueActiveSlotBrush = CreateFrozenVerticalGradient(
+        Color.FromRgb(0x22, 0x3A, 0xBF),
+        Color.FromRgb(0x13, 0x22, 0x78),
+        Color.FromRgb(0x08, 0x11, 0x44));
+
+    private static readonly Brush LobbyDarkSlotBorderBrush = CreateFrozenBrush(Color.FromRgb(0x52, 0x5A, 0x6B));
+    private static readonly Brush LobbyBlueSlotBorderBrush = CreateFrozenBrush(Color.FromRgb(0x4A, 0x6A, 0xF2));
+    private static readonly Brush LobbyTextWhiteBrush = CreateFrozenBrush(Color.FromRgb(0xF0, 0xF2, 0xF7));
+    private static readonly Brush LobbyTextMutedBrush = CreateFrozenBrush(Color.FromRgb(0xD0, 0xD4, 0xDE));
+    private static readonly Brush LobbyPingGreenBrush = CreateFrozenBrush(Color.FromRgb(0x3C, 0xD9, 0x3C));
+
+    private static Brush CreateFrozenBrush(Color color)
+    {
+        var b = new SolidColorBrush(color);
+        b.Freeze();
+        return b;
+    }
+
+    private static Brush CreateFrozenVerticalGradient(Color c0, Color c1, Color c2)
+    {
+        var g = new LinearGradientBrush
+        {
+            StartPoint = new Point(0, 0),
+            EndPoint = new Point(0, 1)
+        };
+        g.GradientStops.Add(new GradientStop(c0, 0));
+        g.GradientStops.Add(new GradientStop(c1, 0.45));
+        g.GradientStops.Add(new GradientStop(c2, 1));
+        g.Freeze();
+        return g;
     }
 
     private readonly BlpIconService _blpService;
@@ -104,6 +180,8 @@ public partial class MapMediaManagerWindow : Window
                 TxtSimLoadingTitle.FontFamily = _cachedWc3Font;
                 TxtSimLoadingSubtitle.FontFamily = _cachedWc3Font;
                 TxtSimLoadingBody.FontFamily = _cachedWc3Font;
+                if (GridLobbySimulatorRoot != null)
+                    GridLobbySimulatorRoot.SetValue(TextElement.FontFamilyProperty, _cachedWc3Font);
             }
         }
         catch
@@ -134,11 +212,10 @@ public partial class MapMediaManagerWindow : Window
 
         if (project != null)
         {
-            var cleanMapName = StripColorCodes(string.IsNullOrWhiteSpace(project.MapName) ? project.FileName : project.MapName);
+            var rawMapName = string.IsNullOrWhiteSpace(project.MapName) ? Path.GetFileNameWithoutExtension(project.FileName) : project.MapName;
+            var cleanMapName = StripColorCodes(rawMapName);
             TxtMapContextBadge.Text = $"Mapa activo: {cleanMapName} ({project.FileName})";
-            TxtLobbySimMapName.Text = cleanMapName;
-            TxtLobbySimPlayers.Text = string.IsNullOrWhiteSpace(project.SuggestedPlayers) ? "Cualquier número" : StripColorCodes(project.SuggestedPlayers);
-            TxtLobbySimAuthor.Text = string.IsNullOrWhiteSpace(project.MapAuthor) ? "Desconocido" : StripColorCodes(project.MapAuthor);
+            PopulateLobbySimulator(project);
 
             var info = project.MapInfo;
             TxtLoadingTitle.Text = info != null ? project.ResolveTrigStr(info.LoadingScreenTitle) : cleanMapName;
@@ -158,9 +235,7 @@ public partial class MapMediaManagerWindow : Window
         else
         {
             TxtMapContextBadge.Text = "Sin mapa abierto (Modo diseño y exportación a disco)";
-            TxtLobbySimMapName.Text = "Mi Mapa Personalizado";
-            TxtLobbySimPlayers.Text = "2 - 12 Jugadores";
-            TxtLobbySimAuthor.Text = "Autor";
+            PopulateLobbySimulator(null);
             TxtLoadingTitle.Text = "Mi Mapa de Warcraft III";
             TxtLoadingSubtitle.Text = "Versión 1.0";
             TxtLoadingDescription.Text = "Bienvenido al mapa. Prepárate para la batalla.";
@@ -1050,9 +1125,8 @@ public partial class MapMediaManagerWindow : Window
         var bmp = IconProcessorService.PixelsToBitmapSource(composed, targetSize, targetSize);
 
         ImgMapPreviewLarge.Source = bmp;
-        ImgMapPreviewActual128.Source = bmp;
 
-        TxtPreviewResolutionBadge.Text = $"Resolución Salida: {targetSize} × {targetSize} px (TGA 24-bit)";
+        TxtPreviewResolutionBadge.Text = $"war3mapPreview.tga • {targetSize} × {targetSize} px (TGA 24-bit)";
         TxtPreviewSourceInfo.Text = $"Origen: {_previewSrcLabel}";
 
         int tgaBytes = 18 + targetSize * targetSize * 3;
@@ -1213,6 +1287,386 @@ public partial class MapMediaManagerWindow : Window
         };
         project.MapInfo = info;
         return info;
+    }
+
+    private void PopulateLobbySimulator(MapProject? project)
+    {
+        if (TxtLobbySimMapName == null || IcLobbyForces == null)
+            return;
+
+        if (project == null)
+        {
+            TxtLobbySimGameName.Text = "Custom Game";
+            SetWc3ColoredInlines(TxtLobbySimMapName, "Mi Mapa Personalizado", Color.FromRgb(0xEA, 0xEC, 0xEF));
+            TxtLobbySimPlayers.Text = "2-8";
+            TxtLobbySimMapSize.Text = "Small";
+            TxtLobbySimTileset.Text = "Lordaeron Summer";
+            TxtLobbyChatLog.Text = "Player 1 has joined the game.\nPlayer 2 has joined the game.";
+            IcLobbyForces.ItemsSource = BuildDefaultLobbyForces();
+            return;
+        }
+
+        var rawMapName = string.IsNullOrWhiteSpace(project.MapName)
+            ? Path.GetFileNameWithoutExtension(project.FileName)
+            : project.MapName;
+        var cleanMapName = StripColorCodes(rawMapName);
+        if (string.IsNullOrWhiteSpace(cleanMapName))
+            cleanMapName = Path.GetFileNameWithoutExtension(project.FileName);
+
+        TxtLobbySimGameName.Text = cleanMapName;
+        SetWc3ColoredInlines(TxtLobbySimMapName, rawMapName, Color.FromRgb(0xEA, 0xEC, 0xEF));
+        TxtLobbySimPlayers.Text = string.IsNullOrWhiteSpace(project.SuggestedPlayers)
+            ? "Any"
+            : StripColorCodes(project.SuggestedPlayers);
+
+        int gridW = Math.Max(0, project.Terrain.GridWidth - 1);
+        int gridH = Math.Max(0, project.Terrain.GridHeight - 1);
+        TxtLobbySimMapSize.Text = FormatWc3MapSizeLabel(gridW, gridH);
+        TxtLobbySimTileset.Text = FormatWc3TilesetLabel(project);
+
+        var forces = BuildLobbyForcesFromProject(project, out var joinedNames);
+        IcLobbyForces.ItemsSource = forces;
+
+        if (joinedNames.Count > 0)
+        {
+            TxtLobbyChatLog.Text = string.Join("\n", joinedNames.Take(4).Select(n => $"{n} has joined the game."));
+        }
+        else
+        {
+            TxtLobbyChatLog.Text = "Host has created the game.";
+        }
+    }
+
+    private static string FormatWc3MapSizeLabel(int width, int height)
+    {
+        if (width <= 0 || height <= 0)
+            return "Medium";
+
+        int maxDim = Math.Max(width, height);
+        string category = maxDim switch
+        {
+            <= 64 => "Tiny",
+            <= 96 => "Small",
+            <= 128 => "Medium",
+            <= 192 => "Large",
+            _ => "Extra Large"
+        };
+        return $"{category} ({width}×{height})";
+    }
+
+    private static string FormatWc3TilesetLabel(MapProject project)
+    {
+        if (!string.IsNullOrWhiteSpace(project.Terrain.TilesetName))
+            return project.Terrain.TilesetName;
+
+        if (project.MapInfo != null)
+        {
+            return project.MapInfo.Tileset switch
+            {
+                Tileset.Ashenvale => "Ashenvale",
+                Tileset.Barrens => "Barrens",
+                Tileset.BlackCitadel => "Black Citadel",
+                Tileset.Cityscape => "Cityscape",
+                Tileset.Dalaran => "Dalaran",
+                Tileset.DalaranRuins => "Dalaran Ruins",
+                Tileset.Dungeon => "Dungeon",
+                Tileset.Felwood => "Felwood",
+                Tileset.IcecrownGlacier => "Icecrown Glacier",
+                Tileset.LordaeronFall => "Lordaeron Fall",
+                Tileset.LordaeronSummer => "Lordaeron Summer",
+                Tileset.LordaeronWinter => "Lordaeron Winter",
+                Tileset.Northrend => "Northrend",
+                Tileset.Outland => "Outland",
+                Tileset.SunkenRuins => "Sunken Ruins",
+                Tileset.Underground => "Underground",
+                Tileset.Village => "Village",
+                Tileset.VillageFall => "Village Fall",
+                _ => project.MapInfo.Tileset.ToString()
+            };
+        }
+
+        return "Lordaeron Summer";
+    }
+
+    private static string FormatWc3RaceLabel(PlayerRace race) => race switch
+    {
+        PlayerRace.Human => "Human",
+        PlayerRace.Orc => "Orc",
+        PlayerRace.Undead => "Undead",
+        PlayerRace.NightElf => "Night Elf",
+        _ => "Random"
+    };
+
+    private static List<LobbyForceVm> BuildLobbyForcesFromProject(MapProject project, out List<string> joinedNames)
+    {
+        joinedNames = new List<string>();
+        var info = project.MapInfo;
+        if (info == null || info.Players.Count == 0)
+        {
+            joinedNames.Add("Player 1");
+            joinedNames.Add("Player 2");
+            return BuildDefaultLobbyForces();
+        }
+
+        var activePlayers = info.Players
+            .Where(p => p.Id >= 0 && p.Id < 12 && p.Controller != PlayerController.None)
+            .OrderBy(p => p.Id)
+            .ToList();
+
+        if (activePlayers.Count == 0)
+        {
+            joinedNames.Add("Player 1");
+            return BuildDefaultLobbyForces();
+        }
+
+        var playerById = activePlayers.ToDictionary(p => p.Id);
+        var result = new List<LobbyForceVm>();
+        int[] samplePings = { 34, 46, 54, 29, 41, 62, 48, 39 };
+        int humanCounter = 0;
+
+        bool useCustomForces = info.Forces.Count > 0;
+        var assignedIds = new HashSet<int>();
+
+        if (useCustomForces)
+        {
+            int forceIdx = 0;
+            foreach (var f in info.Forces)
+            {
+                forceIdx++;
+                var slots = new List<LobbyPlayerSlotVm>();
+                foreach (var p in activePlayers)
+                {
+                    if (p.Id < 24 && f.Players[p.Id] && assignedIds.Add(p.Id))
+                    {
+                        slots.Add(BuildSlotVm(project, p, forceIdx, ref humanCounter, samplePings, joinedNames));
+                    }
+                }
+
+                if (slots.Count > 0)
+                {
+                    var fName = StripColorCodes(project.ResolveTrigStr(f.Name));
+                    if (string.IsNullOrWhiteSpace(fName))
+                        fName = $"Force {forceIdx}";
+
+                    result.Add(new LobbyForceVm
+                    {
+                        ForceName = fName,
+                        Slots = slots
+                    });
+                }
+            }
+        }
+
+        // Cualquier jugador activo sin fuerza asignada (o mapas Melee sin fuerzas custom)
+        var remaining = activePlayers.Where(p => !assignedIds.Contains(p.Id)).ToList();
+        if (remaining.Count > 0)
+        {
+            int teamNum = result.Count + 1;
+            var slots = new List<LobbyPlayerSlotVm>();
+            foreach (var p in remaining)
+            {
+                slots.Add(BuildSlotVm(project, p, teamNum, ref humanCounter, samplePings, joinedNames));
+            }
+            result.Add(new LobbyForceVm
+            {
+                ForceName = result.Count == 0 ? "Force 1" : $"Force {teamNum}",
+                Slots = slots
+            });
+        }
+
+        return result.Count > 0 ? result : BuildDefaultLobbyForces();
+    }
+
+    private static LobbyPlayerSlotVm BuildSlotVm(
+        MapProject project,
+        PlayerData p,
+        int teamNumber,
+        ref int humanCounter,
+        int[] samplePings,
+        List<string> joinedNames)
+    {
+        bool isUser = p.Controller == PlayerController.User;
+        bool isActiveHostSlot = isUser && humanCounter == 0;
+        string resolvedName = StripColorCodes(project.ResolveTrigStr(p.Name));
+        if (string.IsNullOrWhiteSpace(resolvedName))
+            resolvedName = $"Player {p.Id + 1}";
+
+        string playerLabel;
+        string pingText = string.Empty;
+        Brush textBrush = LobbyTextWhiteBrush;
+
+        if (p.Controller == PlayerController.Computer)
+        {
+            playerLabel = "Computer (Normal)";
+            textBrush = LobbyTextMutedBrush;
+        }
+        else if (p.Controller == PlayerController.Rescuable)
+        {
+            playerLabel = "Rescuable";
+            textBrush = LobbyTextMutedBrush;
+        }
+        else if (p.Controller == PlayerController.Neutral)
+        {
+            playerLabel = "Neutral";
+            textBrush = LobbyTextMutedBrush;
+        }
+        else
+        {
+            if (humanCounter < 2)
+            {
+                playerLabel = resolvedName;
+                pingText = samplePings[humanCounter % samplePings.Length].ToString(CultureInfo.InvariantCulture);
+                joinedNames.Add(resolvedName);
+            }
+            else
+            {
+                playerLabel = "Open";
+                textBrush = LobbyTextMutedBrush;
+            }
+            humanCounter++;
+        }
+
+        var color = Wc3PlayerColors[Math.Clamp(p.Id, 0, Wc3PlayerColors.Length - 1)];
+        return new LobbyPlayerSlotVm
+        {
+            PlayerLabel = playerLabel,
+            PlayerTextBrush = textBrush,
+            RaceLabel = FormatWc3RaceLabel(p.Race),
+            TeamLabel = $"Team {teamNumber}",
+            ColorBrush = CreateFrozenBrush(color),
+            HandicapLabel = "100%",
+            PingText = pingText,
+            PingBrush = LobbyPingGreenBrush,
+            InteractiveSlotBg = isActiveHostSlot ? LobbyBlueActiveSlotBrush : LobbyDarkSlotBrush,
+            InteractiveSlotBorder = isActiveHostSlot ? LobbyBlueSlotBorderBrush : LobbyDarkSlotBorderBrush,
+            DropdownArrowVisibility = isActiveHostSlot ? Visibility.Visible : Visibility.Collapsed
+        };
+    }
+
+    private static List<LobbyForceVm> BuildDefaultLobbyForces()
+    {
+        return new List<LobbyForceVm>
+        {
+            new()
+            {
+                ForceName = "Force 1",
+                Slots = new List<LobbyPlayerSlotVm>
+                {
+                    new()
+                    {
+                        PlayerLabel = "Player 1",
+                        PlayerTextBrush = LobbyTextWhiteBrush,
+                        RaceLabel = "Human",
+                        TeamLabel = "Team 1",
+                        ColorBrush = CreateFrozenBrush(Wc3PlayerColors[0]),
+                        HandicapLabel = "100%",
+                        PingText = "38",
+                        PingBrush = LobbyPingGreenBrush,
+                        InteractiveSlotBg = LobbyBlueActiveSlotBrush,
+                        InteractiveSlotBorder = LobbyBlueSlotBorderBrush,
+                        DropdownArrowVisibility = Visibility.Visible
+                    },
+                    new()
+                    {
+                        PlayerLabel = "Player 2",
+                        PlayerTextBrush = LobbyTextWhiteBrush,
+                        RaceLabel = "Orc",
+                        TeamLabel = "Team 1",
+                        ColorBrush = CreateFrozenBrush(Wc3PlayerColors[1]),
+                        HandicapLabel = "100%",
+                        PingText = "52",
+                        PingBrush = LobbyPingGreenBrush,
+                        InteractiveSlotBg = LobbyDarkSlotBrush,
+                        InteractiveSlotBorder = LobbyDarkSlotBorderBrush
+                    },
+                    new()
+                    {
+                        PlayerLabel = "Open",
+                        PlayerTextBrush = LobbyTextMutedBrush,
+                        RaceLabel = "Random",
+                        TeamLabel = "Team 1",
+                        ColorBrush = CreateFrozenBrush(Wc3PlayerColors[2]),
+                        HandicapLabel = "100%",
+                        InteractiveSlotBg = LobbyDarkSlotBrush,
+                        InteractiveSlotBorder = LobbyDarkSlotBorderBrush
+                    },
+                    new()
+                    {
+                        PlayerLabel = "Open",
+                        PlayerTextBrush = LobbyTextMutedBrush,
+                        RaceLabel = "Random",
+                        TeamLabel = "Team 1",
+                        ColorBrush = CreateFrozenBrush(Wc3PlayerColors[3]),
+                        HandicapLabel = "100%",
+                        InteractiveSlotBg = LobbyDarkSlotBrush,
+                        InteractiveSlotBorder = LobbyDarkSlotBorderBrush
+                    }
+                }
+            },
+            new()
+            {
+                ForceName = "Force 2",
+                Slots = new List<LobbyPlayerSlotVm>
+                {
+                    new()
+                    {
+                        PlayerLabel = "Computer (Normal)",
+                        PlayerTextBrush = LobbyTextMutedBrush,
+                        RaceLabel = "Undead",
+                        TeamLabel = "Team 2",
+                        ColorBrush = CreateFrozenBrush(Wc3PlayerColors[4]),
+                        HandicapLabel = "100%",
+                        InteractiveSlotBg = LobbyDarkSlotBrush,
+                        InteractiveSlotBorder = LobbyDarkSlotBorderBrush
+                    }
+                }
+            }
+        };
+    }
+
+    private static void SetWc3ColoredInlines(TextBlock target, string? rawText, Color defaultColor)
+    {
+        target.Inlines.Clear();
+        if (string.IsNullOrEmpty(rawText))
+            return;
+
+        var defaultBrush = CreateFrozenBrush(defaultColor);
+        var currentBrush = defaultBrush;
+        var tokenRegex = new Regex(@"\|c([0-9a-fA-F]{8})|\|r|\|n", RegexOptions.Compiled);
+        int lastIndex = 0;
+
+        foreach (Match m in tokenRegex.Matches(rawText))
+        {
+            if (m.Index > lastIndex)
+            {
+                var segment = rawText.Substring(lastIndex, m.Index - lastIndex);
+                target.Inlines.Add(new Run(segment) { Foreground = currentBrush });
+            }
+
+            if (m.Value.Equals("|r", StringComparison.OrdinalIgnoreCase))
+            {
+                currentBrush = defaultBrush;
+            }
+            else if (m.Value.Equals("|n", StringComparison.OrdinalIgnoreCase))
+            {
+                target.Inlines.Add(new Run(" ") { Foreground = currentBrush });
+            }
+            else if (m.Groups[1].Success)
+            {
+                var hex = m.Groups[1].Value;
+                byte r = byte.Parse(hex.Substring(2, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+                byte g = byte.Parse(hex.Substring(4, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+                byte b = byte.Parse(hex.Substring(6, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+                currentBrush = CreateFrozenBrush(Color.FromRgb(r, g, b));
+            }
+
+            lastIndex = m.Index + m.Length;
+        }
+
+        if (lastIndex < rawText.Length)
+        {
+            target.Inlines.Add(new Run(rawText.Substring(lastIndex)) { Foreground = currentBrush });
+        }
     }
 
     private static string StripColorCodes(string? text)

@@ -2431,11 +2431,16 @@ void main() {
     const id = unit.dooUnit.id;
     if (!id || id === "sloc") return;
     await ensureExtraBaseFiles(map.viewer);
+    if (map._w3sDead) return;
     const splatTable = map.viewer._w3sUberSplatData;
-    const uRow = getRowCaseInsensitive(map.unitsData, id);
-    if (!splatTable || !uRow) return;
-    const splatName = uRow.string("uberSplat");
-    if (!splatName || splatName === "_" || splatName === "0" || splatName === "NULL") return;
+    if (!splatTable) return;
+    const overrides = (map.viewer && map.viewer._w3sObjectOverrides) || window._w3sObjectOverrides || null;
+    const ov = findClientObjectOverride(overrides, id);
+    const uRow = unit.row || getRowCaseInsensitive(map.unitsData, id);
+    const splatName = ov
+      ? String(ov.UberSplat ?? ov.uberSplat ?? "").trim()
+      : (uRow ? uRow.string("uberSplat") : "");
+    if (!splatName || splatName === "_" || splatName === "0" || splatName === "NULL" || /^none$/i.test(splatName)) return;
 
     const sRow = getRowCaseInsensitive(splatTable, splatName);
     if (!sRow) return;
@@ -2462,7 +2467,10 @@ void main() {
       batch = { texturePath: texPath, texture: null, blend, entries: new Map(), vertices: [], indices: [], vb: null, ib: null, indexCount: 0, dirty: true };
       batches.set(key, batch);
       map.load(texPath).then((res) => {
-        if (batch && res && !map._w3sDead) batch.texture = res;
+        if (batch && res && !map._w3sDead) {
+          batch.texture = res;
+          if (typeof window._w3sPulseRender === "function") window._w3sPulseRender(20);
+        }
       });
     }
 
@@ -2720,25 +2728,45 @@ void main() {
         if (!u || !u.dooUnit) continue;
         const id = u.dooUnit.id;
         if (!id || id === "sloc") continue;
-        const t = u.row || getRowCaseInsensitive(map.unitsData, id);
-        if (!t) continue;
         const ov = findClientObjectOverride(overrides, id);
+        const t = u.row || getRowCaseInsensitive(map.unitsData, id) || (map.itemsData && getRowCaseInsensitive(map.itemsData, id));
+        if (!t && !ov) continue;
         const spec = map.getEntityPathingSpec ? map.getEntityPathingSpec("unit", id) : null;
         const isBldg = !!(spec && spec.isBuilding);
+        const isItem = !!(spec && spec.isItem);
+        if (isItem) continue;
 
-        const n = (u.dooUnit.scale[0] || 1) * (readSlkNum(t, "modelScale") || 1);
-        const a = (u.dooUnit.scale[1] || 1) * (readSlkNum(t, "modelScale") || 1);
+        const ovScale = ov && (ov.ModelScale ?? ov.modelScale);
+        const baseModelScale = (typeof ovScale === "number" && ovScale > 0) ? ovScale : (readSlkNum(t, "modelScale") || 1);
+        const n = (u.dooUnit.scale[0] || 1) * baseModelScale;
+        const a = (u.dooUnit.scale[1] || 1) * baseModelScale;
 
-        const unitSh = !isBldg && ov && ov.shadowTex ? ov.shadowTex : readSlkStr(t, "unitshadow");
-        const bldgSh = isBldg && ov && ov.shadowTex ? ov.shadowTex : readSlkStr(t, "buildingshadow");
+        const unitSh = !isBldg
+          ? (ov ? String(ov.ShadowTex ?? ov.shadowTex ?? "") : readSlkStr(t, "unitshadow"))
+          : "";
+        const bldgSh = isBldg
+          ? (ov ? String(ov.ShadowTex ?? ov.shadowTex ?? "") : readSlkStr(t, "buildingshadow"))
+          : "";
 
         if (!isDisabledShadowStr(bldgSh)) {
           emitBuildingOrDestructibleShadow(map, bldgSh, u.dooUnit.location[0], u.dooUnit.location[1], 0.48);
         } else if (!isDisabledShadowStr(unitSh)) {
-          const w = (readSlkNum(t, "shadoww") || 120) * n;
-          const h = (readSlkNum(t, "shadowh") || 120) * a;
-          const sx = readSlkNum(t, "shadowx") * n;
-          const sy = readSlkNum(t, "shadowy") * a;
+          const rawW = (ov && typeof (ov.ShadowW ?? ov.shadowW) === "number" && (ov.ShadowW ?? ov.shadowW) > 0)
+            ? (ov.ShadowW ?? ov.shadowW)
+            : (readSlkNum(t, "shadoww") || 120);
+          const rawH = (ov && typeof (ov.ShadowH ?? ov.shadowH) === "number" && (ov.ShadowH ?? ov.shadowH) > 0)
+            ? (ov.ShadowH ?? ov.shadowH)
+            : (readSlkNum(t, "shadowh") || 120);
+          const rawX = (ov && typeof (ov.ShadowX ?? ov.shadowX) === "number")
+            ? (ov.ShadowX ?? ov.shadowX)
+            : readSlkNum(t, "shadowx");
+          const rawY = (ov && typeof (ov.ShadowY ?? ov.shadowY) === "number")
+            ? (ov.ShadowY ?? ov.shadowY)
+            : readSlkNum(t, "shadowy");
+          const w = rawW * n;
+          const h = rawH * a;
+          const sx = rawX * n;
+          const sy = rawY * a;
           const cx = u.dooUnit.location[0] + 0.5 * w - sx;
           const cy = u.dooUnit.location[1] + 0.5 * h - sy;
           emitAuthenticShadowDecal(map, `ReplaceableTextures\\Shadows\\${unitSh}.blp`, cx, cy, w, h, 0.58);
@@ -2751,12 +2779,12 @@ void main() {
         if (!d || !d.dooDoodad || d.dooDoodad.life === 0) continue;
         const id = d.dooDoodad.id;
         if (!id) continue;
-        const t = d.row || getRowCaseInsensitive(map.doodadsData, id);
-        if (!t) continue;
         const ov = findClientObjectOverride(overrides, id);
-        const isDest = !!(ov ? ov.isDestructible : readSlkStr(t, "destructableid"));
+        const t = d.row || getRowCaseInsensitive(map.doodadsData, id);
+        if (!t && !ov) continue;
+        const isDest = !!(ov ? (ov.IsDestructible ?? ov.isDestructible) : readSlkStr(t, "destructableid"));
         if (!isDest) continue;
-        const sh = (ov && ov.shadowTex) ? ov.shadowTex : readSlkStr(t, "shadow");
+        const sh = ov ? String(ov.ShadowTex ?? ov.shadowTex ?? "") : readSlkStr(t, "shadow");
         if (isDisabledShadowStr(sh) || sh === "1") continue;
         emitBuildingOrDestructibleShadow(map, sh, d.dooDoodad.location[0], d.dooDoodad.location[1], 0.48);
       }
@@ -2885,6 +2913,419 @@ void main() {
     }
   }
 
+  function resolveEntitySelectionScale(map, kind, rawcode, entObj) {
+    if (entObj && typeof entObj.selectionScale === "number" && entObj.selectionScale > 0) {
+      return entObj.selectionScale;
+    }
+    const overrides = (map && map.viewer && map.viewer._w3sObjectOverrides) || window._w3sObjectOverrides || null;
+    const ov = findClientObjectOverride(overrides, rawcode);
+    const ovSel = ov && (ov.SelectionScale ?? ov.selectionScale);
+    if (typeof ovSel === "number" && ovSel > 0) return ovSel;
+    if (kind === "unit") {
+      const row = (entObj && entObj.row) || (map && getRowCaseInsensitive(map.unitsData, rawcode)) || (map && map.itemsData && getRowCaseInsensitive(map.itemsData, rawcode));
+      const s = row ? (readSlkNum(row, "scale", "selSize") || 1) : 1;
+      return s > 15 ? s / 72 : (s > 0.05 ? s : 1);
+    } else {
+      const row = (entObj && entObj.row) || (map && getRowCaseInsensitive(map.doodadsData, rawcode));
+      const s = row ? (readSlkNum(row, "selcircsize", "selsize", "selSize") || 1) : 1;
+      return s > 15 ? s / 72 : (s > 0.05 ? s : 1);
+    }
+  }
+
+  function applyUnitVisualOverrides(map, unitObj, ov, row) {
+    if (!map || !unitObj || !unitObj.dooUnit) return;
+    const ovScale = ov && (ov.ModelScale ?? ov.modelScale);
+    const baseScale = (typeof ovScale === "number" && ovScale > 0)
+      ? ovScale
+      : ((row && (readSlkNum(row, "modelScale", "scale"))) || 1);
+    const ovMoveH = ov && (ov.MoveHeight ?? ov.moveHeight);
+    const moveH = (typeof ovMoveH === "number" && Number.isFinite(ovMoveH))
+      ? ovMoveH
+      : ((row && readSlkNum(row, "moveHeight")) || 0);
+    const ovSel = ov && (ov.SelectionScale ?? ov.selectionScale);
+    const rawSel = (typeof ovSel === "number" && ovSel > 0)
+      ? ovSel
+      : ((row && (readSlkNum(row, "scale", "selSize"))) || 1);
+
+    unitObj.baseModelScale = baseScale;
+    unitObj.moveHeight = moveH;
+    unitObj.selectionScale = rawSel > 15 ? rawSel / 72 : (rawSel > 0.05 ? rawSel : 1);
+
+    const loc = unitObj.dooUnit.location;
+    const z = typeof map.heightAt === "function" ? map.heightAt(loc[0], loc[1]) : (loc[2] || 0);
+    if (typeof unitObj.applyTransform === "function") {
+      unitObj.applyTransform(loc[0], loc[1], z, unitObj.dooUnit.angle, unitObj.dooUnit.scale[0] || 1);
+    }
+
+    if (unitObj.instance) {
+      const r = (ov && typeof (ov.Red ?? ov.red) === "number")
+        ? (ov.Red ?? ov.red)
+        : (row && row.string("red") !== undefined && row.string("red") !== "" ? row.number("red") : (row && row.string("colorR") !== undefined && row.string("colorR") !== "" ? row.number("colorR") : 255));
+      const g = (ov && typeof (ov.Green ?? ov.green) === "number")
+        ? (ov.Green ?? ov.green)
+        : (row && row.string("green") !== undefined && row.string("green") !== "" ? row.number("green") : (row && row.string("colorG") !== undefined && row.string("colorG") !== "" ? row.number("colorG") : 255));
+      const b = (ov && typeof (ov.Blue ?? ov.blue) === "number")
+        ? (ov.Blue ?? ov.blue)
+        : (row && row.string("blue") !== undefined && row.string("blue") !== "" ? row.number("blue") : (row && row.string("colorB") !== undefined && row.string("colorB") !== "" ? row.number("colorB") : 255));
+
+      if (typeof unitObj.instance.setVertexColor === "function") {
+        unitObj.instance.setVertexColor([
+          Math.max(0, Math.min(255, r)) / 255,
+          Math.max(0, Math.min(255, g)) / 255,
+          Math.max(0, Math.min(255, b)) / 255,
+          1
+        ]);
+      }
+
+      const allowCustomTc = ov
+        ? !!(ov.CustomTeamColor ?? ov.customTeamColor)
+        : (row && row.string("customTeamColor") === "1");
+      const customTc = (ov && typeof (ov.TeamColor ?? ov.teamColor) === "number")
+        ? (ov.TeamColor ?? ov.teamColor)
+        : (row && row.string("teamColor") !== undefined ? row.number("teamColor") : -1);
+      const effTc = (allowCustomTc && customTc >= 0 && customTc <= 27)
+        ? customTc
+        : (unitObj.dooUnit.player ?? 0);
+      if (typeof unitObj.instance.setTeamColor === "function") {
+        unitObj.instance.setTeamColor(effTc);
+      }
+    }
+  }
+
+  function applyLiveObjectOverrideToUnit(map, unitObj, overrides) {
+    if (!map || !unitObj || !unitObj.dooUnit) return;
+    const id = String(unitObj.dooUnit.id || "").trim();
+    if (!id || id === "sloc") return;
+    const ov = findClientObjectOverride(overrides, id);
+    const row = unitObj.row || getRowCaseInsensitive(map.unitsData, id) || (map.itemsData && getRowCaseInsensitive(map.itemsData, id));
+
+    let rawModel = (ov && (ov.ModelPath ?? ov.modelPath)) || (row && row.string("file")) || "";
+    if (rawModel) {
+      if (rawModel.toLowerCase().endsWith(".mdl")) rawModel = rawModel.slice(0, -4) + ".mdx";
+      else if (!rawModel.toLowerCase().endsWith(".mdx")) rawModel += ".mdx";
+      const mapEntry = map.map && map.map.get(rawModel);
+      if (mapEntry) rawModel = mapEntry.name;
+    }
+
+    if (!unitObj._w3sLoadedModelPath) {
+      const origModel = row && row.string("file") ? row.string("file") : "";
+      let normOrig = origModel;
+      if (normOrig) {
+        if (normOrig.toLowerCase().endsWith(".mdl")) normOrig = normOrig.slice(0, -4) + ".mdx";
+        else if (!normOrig.toLowerCase().endsWith(".mdx")) normOrig += ".mdx";
+        const me = map.map && map.map.get(normOrig);
+        if (me) normOrig = me.name;
+      }
+      unitObj._w3sLoadedModelPath = normOrig || rawModel;
+    }
+
+    if (rawModel && unitObj._w3sLoadedModelPath && rawModel.toLowerCase() !== unitObj._w3sLoadedModelPath.toLowerCase()) {
+      unitObj._w3sLoadedModelPath = rawModel;
+      unitObj._w3sModelSwapToken = (unitObj._w3sModelSwapToken || 0) + 1;
+      const myToken = unitObj._w3sModelSwapToken;
+      map.load(rawModel).then((newModel) => {
+        if (!newModel || map._w3sDead || unitObj._w3sModelSwapToken !== myToken) return;
+        const wasVisible = !unitObj.instance || unitObj.instance.visible !== false;
+        if (unitObj.instance) {
+          try { unitObj.instance.detach(); } catch {
+            try { unitObj.instance.setScene(null); } catch {}
+          }
+        }
+        const nextInst = newModel.addInstance();
+        nextInst.setScene(map.worldScene);
+        if (!wasVisible && typeof nextInst.hide === "function") nextInst.hide();
+        unitObj.model = newModel;
+        unitObj.instance = nextInst;
+        applyUnitVisualOverrides(map, unitObj, ov, row);
+        unitObj.requiredAnimProps = null;
+        applyUnitAnimProps(map, unitObj);
+        if (nextInst.sequence === -1 && newModel.sequences && newModel.sequences.length > 0) {
+          const standIdx = newModel.sequences.findIndex((s) => s && /^stand\b/i.test(s.name || ""));
+          nextInst.setSequence(standIdx >= 0 ? standIdx : 0);
+        }
+        if (typeof window._w3sPulseRender === "function") window._w3sPulseRender(30);
+      }).catch(() => {});
+    }
+
+    applyUnitVisualOverrides(map, unitObj, ov, row);
+    applyUnitAnimProps(map, unitObj);
+    removeUnitUberSplat(map, unitObj.creationNumber);
+    addUnitUberSplat(map, unitObj);
+  }
+
+  function applyDoodadVisualOverrides(map, doodadObj, ov, row) {
+    if (!map || !doodadObj || !doodadObj.dooDoodad) return;
+    const isDest = !!(ov ? (ov.IsDestructible ?? ov.isDestructible) : (row && readSlkStr(row, "destructableid")));
+    const ovScale = ov && (ov.ModelScale ?? ov.modelScale);
+    const baseScale = (typeof ovScale === "number" && ovScale > 0) ? ovScale : 1;
+    const ovMoveH = ov && (ov.MoveHeight ?? ov.moveHeight);
+    const flyH = (typeof ovMoveH === "number" && Number.isFinite(ovMoveH))
+      ? ovMoveH
+      : ((row && readSlkNum(row, "flyH")) || 0);
+    const ovSel = ov && (ov.SelectionScale ?? ov.selectionScale);
+    const rawSel = (typeof ovSel === "number" && ovSel > 0)
+      ? ovSel
+      : ((row && readSlkNum(row, "selcircsize", "selsize", "selSize")) || 1);
+    doodadObj.selectionScale = rawSel > 15 ? rawSel / 72 : (rawSel > 0.05 ? rawSel : 1);
+
+    const loc = doodadObj.dooDoodad.location;
+    const sx = (doodadObj.dooDoodad.scale[0] || 1) * baseScale;
+    const sy = (doodadObj.dooDoodad.scale[1] || 1) * baseScale;
+    const sz = (doodadObj.dooDoodad.scale[2] || 1) * baseScale;
+    if (doodadObj.instance) {
+      const halfA = (doodadObj.dooDoodad.angle || 0) * 0.5;
+      if (typeof doodadObj.instance.setLocation === "function") {
+        doodadObj.instance.setLocation([loc[0], loc[1], (loc[2] || 0) + flyH]);
+      }
+      if (typeof doodadObj.instance.setRotation === "function") {
+        doodadObj.instance.setRotation([0, 0, Math.sin(halfA), Math.cos(halfA)]);
+      }
+      if (typeof doodadObj.instance.setScale === "function") {
+        doodadObj.instance.setScale([sx, sy, sz]);
+      }
+
+      let r = 255, g = 255, b = 255;
+      if (ov && typeof (ov.Red ?? ov.red) === "number") {
+        r = ov.Red ?? ov.red;
+        g = typeof (ov.Green ?? ov.green) === "number" ? (ov.Green ?? ov.green) : 255;
+        b = typeof (ov.Blue ?? ov.blue) === "number" ? (ov.Blue ?? ov.blue) : 255;
+      } else if (row) {
+        if (isDest) {
+          r = row.string("colorr") !== undefined && row.string("colorr") !== "" ? row.number("colorr") : 255;
+          g = row.string("colorg") !== undefined && row.string("colorg") !== "" ? row.number("colorg") : 255;
+          b = row.string("colorb") !== undefined && row.string("colorb") !== "" ? row.number("colorb") : 255;
+        } else {
+          const v = Math.min(Math.max(1 + (doodadObj.dooDoodad.variation | 0), 1), 10);
+          const vs = v < 10 ? `0${v}` : `${v}`;
+          r = row.string(`vertr${vs}`) !== undefined && row.string(`vertr${vs}`) !== "" ? row.number(`vertr${vs}`) : 255;
+          g = row.string(`vertg${vs}`) !== undefined && row.string(`vertg${vs}`) !== "" ? row.number(`vertg${vs}`) : 255;
+          b = row.string(`vertb${vs}`) !== undefined && row.string(`vertb${vs}`) !== "" ? row.number(`vertb${vs}`) : 255;
+        }
+      }
+      if (typeof doodadObj.instance.setVertexColor === "function") {
+        doodadObj.instance.setVertexColor([
+          Math.max(0, Math.min(255, r)) / 255,
+          Math.max(0, Math.min(255, g)) / 255,
+          Math.max(0, Math.min(255, b)) / 255,
+          1
+        ]);
+      }
+
+      const texId = (ov && typeof (ov.TexId ?? ov.texId) === "number" && (ov.TexId ?? ov.texId) > 0)
+        ? (ov.TexId ?? ov.texId)
+        : ((row && row.number("texid")) || 0);
+      const texFile = (ov && (ov.TexFile ?? ov.texFile))
+        ? (ov.TexFile ?? ov.texFile)
+        : ((row && row.string("texfile")) || "");
+      if (texId > 0 && texFile && texFile !== "_" && doodadObj.model && Array.isArray(doodadObj.model.textures)) {
+        const ext = (map.solverParams && map.solverParams.reforged) ? ".dds" : ".blp";
+        const texAsset = /\.(blp|tga|dds)$/i.test(texFile) ? texFile : `${texFile}${ext}`;
+        const curInst = doodadObj.instance;
+        for (let ti = 0; ti < doodadObj.model.textures.length; ti++) {
+          if (doodadObj.model.textures[ti].replaceableId === texId) {
+            map.load(texAsset).then((loadedTex) => {
+              if (loadedTex && !map._w3sDead && doodadObj.instance === curInst) {
+                curInst.setTexture(ti, loadedTex);
+                if (typeof window._w3sPulseRender === "function") window._w3sPulseRender(20);
+              }
+            }).catch(() => {});
+          }
+        }
+      }
+    }
+  }
+
+  function applyLiveObjectOverrideToDoodad(map, doodadObj, overrides) {
+    if (!map || !doodadObj || !doodadObj.dooDoodad) return;
+    const id = String(doodadObj.dooDoodad.id || "").trim();
+    if (!id) return;
+    const ov = findClientObjectOverride(overrides, id);
+    const row = doodadObj.row || getRowCaseInsensitive(map.doodadsData, id);
+
+    let baseFile = (ov && (ov.ModelPath ?? ov.modelPath)) || (row && row.string("file")) || "";
+    let targetMdx = "";
+    if (baseFile) {
+      if (baseFile.toLowerCase().endsWith(".mdl") || baseFile.toLowerCase().endsWith(".mdx")) {
+        baseFile = baseFile.slice(0, -4);
+      }
+      const numVar = (ov && typeof (ov.NumVariations ?? ov.numVariations) === "number" && (ov.NumVariations ?? ov.numVariations) > 0)
+        ? (ov.NumVariations ?? ov.numVariations)
+        : ((row && row.number("numVar")) || 1);
+      const vIdx = numVar > 1 ? Math.min(Math.max(0, doodadObj.dooDoodad.variation | 0), numVar - 1) : -1;
+      const candVar = vIdx >= 0 ? `${baseFile}${vIdx}.mdx` : `${baseFile}.mdx`;
+      const candBase = `${baseFile}.mdx`;
+      const mapEntry = map.map && (map.map.get(candVar) || map.map.get(candBase));
+      targetMdx = mapEntry ? mapEntry.name : candVar;
+    }
+
+    if (!doodadObj._w3sLoadedModelPath && targetMdx) {
+      let origFile = row && row.string("file") ? row.string("file") : "";
+      if (origFile) {
+        if (origFile.toLowerCase().endsWith(".mdl") || origFile.toLowerCase().endsWith(".mdx")) origFile = origFile.slice(0, -4);
+        const origNv = (row && row.number("numVar")) || 1;
+        const origV = origNv > 1 ? Math.min(Math.max(0, doodadObj.dooDoodad.variation | 0), origNv - 1) : -1;
+        const origVar = origV >= 0 ? `${origFile}${origV}.mdx` : `${origFile}.mdx`;
+        const origBase = `${origFile}.mdx`;
+        const me = map.map && (map.map.get(origVar) || map.map.get(origBase));
+        doodadObj._w3sLoadedModelPath = me ? me.name : origVar;
+      } else {
+        doodadObj._w3sLoadedModelPath = targetMdx;
+      }
+    }
+
+    if (targetMdx && doodadObj._w3sLoadedModelPath && targetMdx.toLowerCase() !== doodadObj._w3sLoadedModelPath.toLowerCase()) {
+      doodadObj._w3sLoadedModelPath = targetMdx;
+      doodadObj._w3sModelSwapToken = (doodadObj._w3sModelSwapToken || 0) + 1;
+      const myToken = doodadObj._w3sModelSwapToken;
+      map.load(targetMdx).then((newModel) => {
+        if (!newModel || map._w3sDead || doodadObj._w3sModelSwapToken !== myToken) return;
+        const wasVisible = !doodadObj.instance || doodadObj.instance.visible !== false;
+        if (doodadObj.instance) {
+          try { doodadObj.instance.detach(); } catch {
+            try { doodadObj.instance.setScene(null); } catch {}
+          }
+        }
+        const nextInst = newModel.addInstance();
+        nextInst.setScene(map.worldScene);
+        if (!wasVisible && typeof nextInst.hide === "function") nextInst.hide();
+        doodadObj.model = newModel;
+        doodadObj.instance = nextInst;
+        if (typeof doodadObj.setLifeState === "function") {
+          doodadObj.setLifeState(doodadObj.dooDoodad.life);
+        } else if (newModel.sequences && newModel.sequences.length > 0) {
+          const standIdx = newModel.sequences.findIndex((s) => s && /^stand\b/i.test(s.name || ""));
+          nextInst.setSequence(standIdx >= 0 ? standIdx : 0);
+        }
+        applyDoodadVisualOverrides(map, doodadObj, ov, row);
+        if (typeof window._w3sPulseRender === "function") window._w3sPulseRender(30);
+      }).catch(() => {});
+    }
+
+    applyDoodadVisualOverrides(map, doodadObj, ov, row);
+  }
+
+  proto.applyLiveObjectOverrides = function (overrides) {
+    this._w3sLastAnimOverridesRef = overrides;
+    if (Array.isArray(this.units)) {
+      for (const u of this.units) {
+        applyLiveObjectOverrideToUnit(this, u, overrides);
+      }
+    }
+    if (Array.isArray(this.doodads)) {
+      for (const d of this.doodads) {
+        applyLiveObjectOverrideToDoodad(this, d, overrides);
+      }
+    }
+    rebuildDynamicUnitShadowDecals(this);
+    if (this._w3sPathing && this._w3sPathing.width > 0 && this._w3sPathing.height > 0) {
+      this.syncLiveWpmBox({ gx: 0, gy: 0, pw: this._w3sPathing.width, ph: this._w3sPathing.height }, null);
+    }
+    if (this._w3sPlacementGhost) {
+      this._w3sPlacementGhost.key = "";
+    }
+    if (typeof window._w3sPulseRender === "function") {
+      window._w3sPulseRender(60);
+    }
+  };
+
+  proto.getEntityTransform = function (kind, creationNumber) {
+    if (kind === "unit") {
+      const u = Array.isArray(this.units) ? this.units.find((e) => e && e.creationNumber === creationNumber) : null;
+      if (!u || !u.dooUnit) return null;
+      const n = u.dooUnit;
+      return {
+        kind: "unit",
+        creationNumber,
+        id: n.id,
+        x: n.location[0],
+        y: n.location[1],
+        z: n.location[2],
+        angle: n.angle,
+        scale: n.scale[0] || 1,
+        selectionScale: resolveEntitySelectionScale(this, "unit", n.id, u),
+        player: n.player
+      };
+    } else {
+      const d = Array.isArray(this.doodads) ? this.doodads.find((e) => e && e.creationNumber === creationNumber) : null;
+      if (!d || !d.dooDoodad) return null;
+      const n = d.dooDoodad;
+      return {
+        kind: "doodad",
+        creationNumber,
+        id: n.id,
+        x: n.location[0],
+        y: n.location[1],
+        z: n.location[2],
+        angle: n.angle,
+        scale: n.scale[0] || 1,
+        selectionScale: resolveEntitySelectionScale(this, "doodad", n.id, d),
+        variation: n.variation,
+        life: n.life
+      };
+    }
+  };
+
+  proto.pickEntityAtRay = function (rayStart, rayEnd, filterKind) {
+    const a = rayStart[0], r = rayStart[1], i = rayStart[2];
+    const s = rayEnd[0] - a, o = rayEnd[1] - r, l = rayEnd[2] - i;
+    const u = s * s + o * o + l * l;
+    if (u < 1e-6) return null;
+    let best = null, bestT = Infinity;
+    const testSphere = (cx, cy, cz, rad, payload) => {
+      const m = cx - a, p = cy - r, b = cz - i;
+      const g = Math.max(0, Math.min(1, (m * s + p * o + b * l) / u));
+      const dx = a + s * g - cx, dy = r + o * g - cy, dz = i + l * g - cz;
+      if (dx * dx + dy * dy + dz * dz <= rad * rad && g < bestT) {
+        bestT = g;
+        best = payload;
+      }
+    };
+    if (!filterKind || filterKind === "unit") {
+      for (const e of this.units) {
+        if (!e || !e.dooUnit) continue;
+        const t = e.dooUnit;
+        const selScale = resolveEntitySelectionScale(this, "unit", t.id, e);
+        const effScale = (t.scale[0] || 1) * Math.max(e.baseModelScale || 1, selScale * 0.85);
+        const rad = Math.max(42, 72 * effScale);
+        testSphere(t.location[0], t.location[1], t.location[2] + (e.moveHeight || 0) + 0.65 * rad, rad, {
+          kind: "unit",
+          creationNumber: e.creationNumber,
+          id: t.id,
+          x: t.location[0],
+          y: t.location[1],
+          z: t.location[2],
+          angle: t.angle,
+          scale: t.scale[0] || 1,
+          selectionScale: selScale,
+          player: t.player
+        });
+      }
+    }
+    if (!filterKind || filterKind === "doodad") {
+      for (const e of this.doodads) {
+        if (!e || !e.dooDoodad) continue;
+        const t = e.dooDoodad;
+        const selScale = resolveEntitySelectionScale(this, "doodad", t.id, e);
+        const effScale = (t.scale[0] || 1) * Math.max(1, selScale * 0.85);
+        const rad = Math.max(38, 70 * effScale);
+        testSphere(t.location[0], t.location[1], t.location[2] + 0.7 * rad, rad, {
+          kind: "doodad",
+          creationNumber: e.creationNumber,
+          id: t.id,
+          x: t.location[0],
+          y: t.location[1],
+          z: t.location[2],
+          angle: t.angle,
+          scale: t.scale[0] || 1,
+          selectionScale: selScale,
+          variation: t.variation,
+          life: t.life
+        });
+      }
+    }
+    return best;
+  };
+
   const origLoadDoodads = proto.loadDoodadsAndDestructibles;
   proto.loadDoodadsAndDestructibles = function () {
     if (!this._w3sDoodadsHooked && Array.isArray(this.doodads)) {
@@ -2892,6 +3333,10 @@ void main() {
       const self = this;
       const origPushD = this.doodads.push.bind(this.doodads);
       this.doodads.push = function (...items) {
+        const curOverrides = (self.viewer && self.viewer._w3sObjectOverrides) || window._w3sObjectOverrides || null;
+        for (const item of items) {
+          applyLiveObjectOverrideToDoodad(self, item, curOverrides);
+        }
         const res = origPushD(...items);
         scheduleRebuildShadowDecals(self);
         return res;
@@ -2909,9 +3354,9 @@ void main() {
       const self = this;
       const origPush = this.units.push.bind(this.units);
       this.units.push = function (...items) {
+        const curOverrides = (self.viewer && self.viewer._w3sObjectOverrides) || window._w3sObjectOverrides || null;
         for (const item of items) {
-          applyUnitAnimProps(self, item);
-          addUnitUberSplat(self, item);
+          applyLiveObjectOverrideToUnit(self, item, curOverrides);
         }
         const res = origPush(...items);
         scheduleRebuildShadowDecals(self);
@@ -3114,15 +3559,26 @@ void main() {
     let baseScale = 1;
     let moveHeight = 0;
     let animProps = [];
+    const overrides = (this.viewer && this.viewer._w3sObjectOverrides) || window._w3sObjectOverrides || null;
+    const ov = findClientObjectOverride(overrides, spec.rawcode);
 
     if (isDoodad) {
       const row = getRowCaseInsensitive(this.doodadsData, spec.rawcode);
+      if (ov && (ov.ModelPath ?? ov.modelPath)) modelPath = ov.ModelPath ?? ov.modelPath;
       if (!modelPath && row) modelPath = row.string("file") || "";
+      if (ov && typeof (ov.ModelScale ?? ov.modelScale) === "number" && (ov.ModelScale ?? ov.modelScale) > 0) {
+        baseScale = ov.ModelScale ?? ov.modelScale;
+      }
+      if (ov && typeof (ov.MoveHeight ?? ov.moveHeight) === "number") {
+        moveHeight = ov.MoveHeight ?? ov.moveHeight;
+      }
       if (modelPath) {
         if (modelPath.toLowerCase().endsWith(".mdl") || modelPath.toLowerCase().endsWith(".mdx")) {
           modelPath = modelPath.slice(0, -4);
         }
-        const numVar = (row ? row.number("numVar") : 0) || spec.numVariations || 1;
+        const numVar = (ov && typeof (ov.NumVariations ?? ov.numVariations) === "number" && (ov.NumVariations ?? ov.numVariations) > 0)
+          ? (ov.NumVariations ?? ov.numVariations)
+          : ((row ? row.number("numVar") : 0) || spec.numVariations || 1);
         const baseMdx = `${modelPath}.mdx`;
         const varMdx = numVar > 1 ? `${modelPath}${Math.min(variation, numVar - 1)}.mdx` : baseMdx;
         const mapEntry = (this.map && (this.map.get(varMdx) || this.map.get(baseMdx))) || null;
@@ -3131,16 +3587,21 @@ void main() {
     } else if (spec.rawcode === "sloc") {
       modelPath = "Objects\\StartLocation\\StartLocation.mdx";
     } else {
-      const row = getRowCaseInsensitive(this.unitsData, spec.rawcode);
+      const row = getRowCaseInsensitive(this.unitsData, spec.rawcode) || (this.itemsData && getRowCaseInsensitive(this.itemsData, spec.rawcode));
+      if (ov && (ov.ModelPath ?? ov.modelPath)) modelPath = ov.ModelPath ?? ov.modelPath;
       if (!modelPath && row) modelPath = row.string("file") || "";
       if (row) {
-        const ms = row.number("modelScale");
+        const ms = row.number("modelScale") || row.number("scale");
         if (ms > 0) baseScale = ms;
         const mh = row.number("moveHeight");
         if (mh > 0) moveHeight = mh;
       }
-      const overrides = (this.viewer && this.viewer._w3sObjectOverrides) || window._w3sObjectOverrides || null;
-      const ov = findClientObjectOverride(overrides, spec.rawcode);
+      if (ov && typeof (ov.ModelScale ?? ov.modelScale) === "number" && (ov.ModelScale ?? ov.modelScale) > 0) {
+        baseScale = ov.ModelScale ?? ov.modelScale;
+      }
+      if (ov && typeof (ov.MoveHeight ?? ov.moveHeight) === "number") {
+        moveHeight = ov.MoveHeight ?? ov.moveHeight;
+      }
       const ovAnim = (ov && (ov.AnimProps ?? ov.animProps)) || (row && typeof row.string === "function" ? row.string("animProps") : "");
       if (typeof ovAnim === "string" && ovAnim.trim() && ovAnim.trim() !== "_") {
         animProps = ovAnim.split(",").map((s) => s.trim().toLowerCase()).filter((s) => s && s !== "_");
@@ -3379,14 +3840,8 @@ void main() {
   const origUpdate = proto.update;
   proto.update = function () {
     const curOverrides = (this.viewer && this.viewer._w3sObjectOverrides) || window._w3sObjectOverrides || null;
-    if (this._w3sLastAnimOverridesRef !== curOverrides && Array.isArray(this.units)) {
-      this._w3sLastAnimOverridesRef = curOverrides;
-      for (const u of this.units) {
-        applyUnitAnimProps(this, u);
-      }
-      if (this.unitsReady) {
-        rebuildDynamicUnitShadowDecals(this);
-      }
+    if (this._w3sLastAnimOverridesRef !== curOverrides) {
+      this.applyLiveObjectOverrides(curOverrides);
     }
     origUpdate.apply(this, arguments);
     if (this.anyReady && this._waterUvOffset && this._waterScrollRate) {

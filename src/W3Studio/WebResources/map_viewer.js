@@ -1195,7 +1195,8 @@
         ? viewer.map.getEntityTransform(selItem.kind, selItem.creationNumber)
         : null;
       let ent = live || selItem;
-      let rad = Math.max(52, 68 * (ent.scale || 1));
+      let selScale = (ent && typeof ent.selectionScale === 'number' && ent.selectionScale > 0) ? ent.selectionScale : 1;
+      let rad = Math.max(28, 68 * (ent.scale || 1) * selScale);
       let ringColor = (si === 0 && editorState.isDraggingEntity && editorState.placementEval && !editorState.placementEval.valid && !editorState.ignorePathing)
         ? '#FF3B3B'
         : (ent.kind === 'unit' ? (si === 0 ? '#33FF55' : '#99FF77') : (si === 0 ? '#40D8FF' : '#8CE8FF'));
@@ -2609,7 +2610,15 @@
         editorState.ignorePathing = !!data.ignorePathing;
       } else if (data.action === 'set_object_overrides') {
         window._w3sObjectOverrides = data.overrides || null;
-        if (viewer) viewer._w3sObjectOverrides = window._w3sObjectOverrides;
+        if (viewer) {
+          viewer._w3sObjectOverrides = window._w3sObjectOverrides;
+          if (viewer.map && typeof viewer.map.applyLiveObjectOverrides === 'function') {
+            viewer.map.applyLiveObjectOverrides(window._w3sObjectOverrides);
+          }
+        }
+        if (typeof window._w3sPulseRender === 'function') {
+          window._w3sPulseRender(60);
+        }
       } else if (data.action === 'select_entity') {
         if (viewer && viewer.map && typeof viewer.map.getEntityTransform === 'function') {
           let ent = viewer.map.getEntityTransform(data.kind, data.creationNumber);
@@ -2829,21 +2838,27 @@
     visuals: viewer && viewer.map ? viewer.map._w3sVisuals : null
   });
 
-  // Render loop (pause GPU work while window/tab is hidden or covered by Object Editor to avoid dual-WebGL DWM contention)
+  // Render loop (pause GPU work while window/tab is hidden or covered by Object Editor, pulsing frames on live Object Editor edits)
   let renderRafId = 0;
   let hostRenderPaused = false;
+  let pulseRenderFrames = 0;
   function step(nowMs) {
     renderRafId = 0;
-    if (document.hidden || hostRenderPaused) return;
+    if (document.hidden || (hostRenderPaused && pulseRenderFrames <= 0)) return;
+    if (pulseRenderFrames > 0) pulseRenderFrames--;
     renderRafId = requestAnimationFrame(step);
     viewer.updateAndRender();
     drawViewportOverlays(nowMs);
   }
   function ensureRenderLoop() {
-    if (!document.hidden && !hostRenderPaused && !renderRafId) {
+    if (!document.hidden && (!hostRenderPaused || pulseRenderFrames > 0) && !renderRafId) {
       renderRafId = requestAnimationFrame(step);
     }
   }
+  window._w3sPulseRender = function (frames) {
+    pulseRenderFrames = Math.max(pulseRenderFrames, typeof frames === 'number' ? frames : 45);
+    ensureRenderLoop();
+  };
   if (window.chrome && window.chrome.webview) {
     window.chrome.webview.addEventListener('message', (ev) => {
       if (ev.data && ev.data.action === 'set_render_paused') {

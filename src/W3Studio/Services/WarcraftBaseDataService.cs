@@ -445,6 +445,7 @@ public class WarcraftBaseDataService
         Reg(W3ObjectCategory.Units, "ushh", "Art", "Sombra - Alto", "Shadow Image - Height", ObjectDataType.Real, "shadowH", minReal: 0.0, maxReal: 2000.0);
         Reg(W3ObjectCategory.Units, "ushw", "Art", "Sombra - Ancho", "Shadow Image - Width", ObjectDataType.Real, "shadowW", minReal: 0.0, maxReal: 2000.0);
         Reg(W3ObjectCategory.Units, "ushb", "Art", "Textura de Sombra (Edificio)", "Shadow Texture (Building)", ObjectDataType.String, "buildingShadow", useUnit: false, useHero: false, useBuilding: true);
+        Reg(W3ObjectCategory.Units, "uubs", "Art", "Textura del Suelo (UberSplat)", "Ground Texture", ObjectDataType.String, "uberSplat", useUnit: false, useHero: false, useBuilding: true);
         Reg(W3ObjectCategory.Units, "uspa", "Art", "Arte Especial / Efecto al Morir", "Special", ObjectDataType.String, "Specialart");
         Reg(W3ObjectCategory.Units, "utaa", "Art", "Efecto sobre Objetivo", "Target", ObjectDataType.String, "Targetart");
         Reg(W3ObjectCategory.Units, "ulos", "Art", "Usar Línea de Visión Extendida", "Use Extended Line of Sight", ObjectDataType.Int, "fatLOS", boolChoices);
@@ -841,6 +842,10 @@ public class WarcraftBaseDataService
         // =========================================================================
         Reg(W3ObjectCategory.Doodads, "dfil", "Art", "Archivo de Modelo 3D (.mdx)", "Model File", ObjectDataType.String, "file");
         Reg(W3ObjectCategory.Doodads, "dvar", "Art", "Variaciones del Modelo", "Variations", ObjectDataType.Int, "numVar", minInt: 1, maxInt: 10);
+        Reg(W3ObjectCategory.Doodads, "dsel", "Art", "Tamaño del Círculo de Selección", "Selection Size", ObjectDataType.Real, "selSize", minReal: 0.0, maxReal: 99999.0);
+        Reg(W3ObjectCategory.Doodads, "dvr1", "Art", "Color de Tinte 1 (Rojo 0-255)", "Tinting Color 1 (Red)", ObjectDataType.Int, "vertR01", minInt: 0, maxInt: 255);
+        Reg(W3ObjectCategory.Doodads, "dvg1", "Art", "Color de Tinte 2 (Verde 0-255)", "Tinting Color 2 (Green)", ObjectDataType.Int, "vertG01", minInt: 0, maxInt: 255);
+        Reg(W3ObjectCategory.Doodads, "dvb1", "Art", "Color de Tinte 3 (Azul 0-255)", "Tinting Color 3 (Blue)", ObjectDataType.Int, "vertB01", minInt: 0, maxInt: 255);
         Reg(W3ObjectCategory.Doodads, "dflo", "Art", "Flota en el Agua", "Floats", ObjectDataType.Int, "floats", boolChoices);
         Reg(W3ObjectCategory.Doodads, "dfxr", "Art", "Rotación Fija", "Fixed Rotation", ObjectDataType.Real, "fixedRot", minReal: -1.0, maxReal: 360.0);
         Reg(W3ObjectCategory.Doodads, "dshd", "Art", "Tiene Sombra", "Has a Shadow", ObjectDataType.Int, "shadow", boolChoices);

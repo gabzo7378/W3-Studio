@@ -458,9 +458,11 @@ public class PathingAndSyncTests
     }
 
     [Fact]
-    public void BuildClientOverrides_IncludesAnimPropsForUnitVariantModels()
+    public void BuildClientOverrides_IncludesAnimPropsAndLiveVisualPropertiesAcrossUnitsHeroesBuildingsItemsDestructablesAndDoodads()
     {
         var project = new MapProject();
+
+        // 1. Building override (model, scale, selection circle, RGB tint, custom team color, UberSplat, buildingShadow, animProps)
         var customTower = new W3ObjectEntry
         {
             Rawcode = "u001",
@@ -470,13 +472,104 @@ public class PathingAndSyncTests
         };
         customTower.Fields.Add(new W3ObjectField { FieldId = "uani", RawValue = "upgrade,second", ResolvedValue = "upgrade,second" });
         customTower.Fields.Add(new W3ObjectField { FieldId = "ubdg", RawValue = "1", ResolvedValue = "1" });
+        customTower.Fields.Add(new W3ObjectField { FieldId = "umdl", RawValue = @"Buildings\Human\HumanTower\HumanTower.mdl", ResolvedValue = @"Buildings\Human\HumanTower\HumanTower.mdl" });
+        customTower.Fields.Add(new W3ObjectField { FieldId = "usca", RawValue = "1.45", ResolvedValue = "1.45" });
+        customTower.Fields.Add(new W3ObjectField { FieldId = "ussc", RawValue = "3.5", ResolvedValue = "3.5" });
+        customTower.Fields.Add(new W3ObjectField { FieldId = "uclr", RawValue = "180", ResolvedValue = "180" });
+        customTower.Fields.Add(new W3ObjectField { FieldId = "uclg", RawValue = "0", ResolvedValue = "0" });
+        customTower.Fields.Add(new W3ObjectField { FieldId = "uclb", RawValue = "90", ResolvedValue = "90" });
+        customTower.Fields.Add(new W3ObjectField { FieldId = "utcc", RawValue = "1", ResolvedValue = "1" });
+        customTower.Fields.Add(new W3ObjectField { FieldId = "utco", RawValue = "0", ResolvedValue = "0" });
+        customTower.Fields.Add(new W3ObjectField { FieldId = "uubs", RawValue = "HMMA", ResolvedValue = "HMMA" });
+        customTower.Fields.Add(new W3ObjectField { FieldId = "ushb", RawValue = "ShadowGuardTower", ResolvedValue = "ShadowGuardTower" });
         project.Objects.Add(customTower);
 
+        // 2. Hero/Unit override (unitShadow + shadowW/H/X/Y + moveHeight)
+        var customHero = new W3ObjectEntry
+        {
+            Rawcode = "H001",
+            BaseRawcode = "Hpal",
+            Category = W3ObjectCategory.Units,
+            Name = "Custom Paladin"
+        };
+        customHero.Fields.Add(new W3ObjectField { FieldId = "ushu", RawValue = "ShadowFlyer", ResolvedValue = "ShadowFlyer" });
+        customHero.Fields.Add(new W3ObjectField { FieldId = "ushw", RawValue = "180", ResolvedValue = "180" });
+        customHero.Fields.Add(new W3ObjectField { FieldId = "ushh", RawValue = "160", ResolvedValue = "160" });
+        customHero.Fields.Add(new W3ObjectField { FieldId = "ushx", RawValue = "65", ResolvedValue = "65" });
+        customHero.Fields.Add(new W3ObjectField { FieldId = "ushy", RawValue = "70", ResolvedValue = "70" });
+        customHero.Fields.Add(new W3ObjectField { FieldId = "umvh", RawValue = "240", ResolvedValue = "240" });
+        project.Objects.Add(customHero);
+
+        // 3. Item override (model, scale, selection size, RGB tint)
+        var customItem = new W3ObjectEntry
+        {
+            Rawcode = "I001",
+            BaseRawcode = "ratf",
+            Category = W3ObjectCategory.Items,
+            Name = "Custom Claws"
+        };
+        customItem.Fields.Add(new W3ObjectField { FieldId = "ifil", RawValue = @"Objects\InventoryItems\TreasureChest\treasurechest.mdl", ResolvedValue = @"Objects\InventoryItems\TreasureChest\treasurechest.mdl" });
+        customItem.Fields.Add(new W3ObjectField { FieldId = "isca", RawValue = "1.75", ResolvedValue = "1.75" });
+        customItem.Fields.Add(new W3ObjectField { FieldId = "issc", RawValue = "2.2", ResolvedValue = "2.2" });
+        customItem.Fields.Add(new W3ObjectField { FieldId = "iclr", RawValue = "100", ResolvedValue = "100" });
+        customItem.Fields.Add(new W3ObjectField { FieldId = "iclg", RawValue = "200", ResolvedValue = "200" });
+        customItem.Fields.Add(new W3ObjectField { FieldId = "iclb", RawValue = "50", ResolvedValue = "50" });
+        project.Objects.Add(customItem);
+
+        // 4. Destructible override (replaceable texture, shadow, RGB tint, walkable)
+        var customTree = new W3ObjectEntry
+        {
+            Rawcode = "B001",
+            BaseRawcode = "LTlt",
+            Category = W3ObjectCategory.Destructables,
+            Name = "Custom Tree"
+        };
+        customTree.Fields.Add(new W3ObjectField { FieldId = "btxi", RawValue = "31", ResolvedValue = "31" });
+        customTree.Fields.Add(new W3ObjectField { FieldId = "btxf", RawValue = @"ReplaceableTextures\NorthrendTree\NorthTree", ResolvedValue = @"ReplaceableTextures\NorthrendTree\NorthTree" });
+        customTree.Fields.Add(new W3ObjectField { FieldId = "bshd", RawValue = "BuildingShadowSmall", ResolvedValue = "BuildingShadowSmall" });
+        customTree.Fields.Add(new W3ObjectField { FieldId = "bwal", RawValue = "1", ResolvedValue = "1" });
+        project.Objects.Add(customTree);
+
         var overrides = PathingService.BuildClientOverrides(project, new WarcraftBaseDataService());
-        var ov = Assert.Single(overrides);
-        Assert.Equal("u001", ov.Rawcode);
-        Assert.True(ov.IsBuilding);
-        Assert.Equal("upgrade,second", ov.AnimProps);
+        Assert.Equal(4, overrides.Count);
+
+        var ovBldg = overrides.First(o => o.Rawcode == "u001");
+        Assert.True(ovBldg.IsBuilding);
+        Assert.Equal("upgrade,second", ovBldg.AnimProps);
+        Assert.Equal(@"Buildings\Human\HumanTower\HumanTower.mdl", ovBldg.ModelPath);
+        Assert.Equal(1.45f, ovBldg.ModelScale, 2);
+        Assert.Equal(3.5f, ovBldg.SelectionScale, 2);
+        Assert.Equal(180, ovBldg.Red);
+        Assert.Equal(0, ovBldg.Green);
+        Assert.Equal(90, ovBldg.Blue);
+        Assert.True(ovBldg.CustomTeamColor);
+        Assert.Equal(0, ovBldg.TeamColor);
+        Assert.Equal("HMMA", ovBldg.UberSplat);
+        Assert.Equal("ShadowGuardTower", ovBldg.ShadowTex);
+
+        var ovHero = overrides.First(o => o.Rawcode == "H001");
+        Assert.False(ovHero.IsBuilding);
+        Assert.Equal("ShadowFlyer", ovHero.ShadowTex);
+        Assert.Equal(180f, ovHero.ShadowW, 2);
+        Assert.Equal(160f, ovHero.ShadowH, 2);
+        Assert.Equal(65f, ovHero.ShadowX, 2);
+        Assert.Equal(70f, ovHero.ShadowY, 2);
+        Assert.Equal(240f, ovHero.MoveHeight, 2);
+
+        var ovItem = overrides.First(o => o.Rawcode == "I001");
+        Assert.True(ovItem.IsItem);
+        Assert.Equal(1.75f, ovItem.ModelScale, 2);
+        Assert.Equal(2.2f, ovItem.SelectionScale, 2);
+        Assert.Equal(100, ovItem.Red);
+        Assert.Equal(200, ovItem.Green);
+        Assert.Equal(50, ovItem.Blue);
+
+        var ovDest = overrides.First(o => o.Rawcode == "B001");
+        Assert.True(ovDest.IsDestructible);
+        Assert.True(ovDest.Walkable);
+        Assert.Equal(31, ovDest.TexId);
+        Assert.Equal(@"ReplaceableTextures\NorthrendTree\NorthTree", ovDest.TexFile);
+        Assert.Equal("BuildingShadowSmall", ovDest.ShadowTex);
     }
 
     [Fact]
