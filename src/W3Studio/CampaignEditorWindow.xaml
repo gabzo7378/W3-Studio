@@ -1,0 +1,157 @@
+<Window x:Class="W3Studio.CampaignEditorWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Editor de Campañas Multi-Mapa (.w3n / war3campaign.w3f — F7)"
+        Icon="pack://application:,,,/Assets/W3Studio.ico"
+        Width="1060" Height="660"
+        MinWidth="860" MinHeight="530"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource Win10WindowBg}"
+        Foreground="{DynamicResource Win10Text}"
+        FontFamily="Segoe UI"
+        FontSize="12">
+
+    <Grid Margin="10">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- BARRA DE HERRAMIENTAS DE CAMPAÑA -->
+        <Border Grid.Row="0" Background="{DynamicResource Win10PanelBg}" BorderBrush="{DynamicResource Win10Border}" BorderThickness="1" Padding="8,6" Margin="0,0,0,8">
+            <DockPanel>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button Content="📄 Nueva Campaña" Style="{StaticResource Win10ClassicButton}" Padding="8,3" Margin="0,0,5,0" Click="BtnNewCampaign_Click"/>
+                    <Button Content="📂 Abrir .w3n..." Style="{StaticResource Win10ClassicButton}" Padding="8,3" Margin="0,0,5,0" Click="BtnOpenCampaign_Click"/>
+                    <Button Content="💾 Guardar Campaña (.w3n)" Style="{StaticResource Win10ClassicButton}" FontWeight="Bold" Padding="10,3" Click="BtnSaveCampaign_Click"/>
+                </StackPanel>
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock Text="EDITOR DE CAMPAÑAS MULTI-MAPA (.w3n — Warcraft III 1.27b)" FontWeight="Bold" Foreground="{DynamicResource ThemeAccentText}"/>
+                    <TextBlock x:Name="TxtCampaignHeaderPath" Text="[Nueva Campaña sin guardar]" FontSize="11" Foreground="{DynamicResource ThemeTextMuted}"/>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+
+        <!-- CUERPO DIVIDIDO: PROPIEDADES GENERALES (Izquierda) | CAPÍTULOS Y MAPAS INCRUSTADOS (Derecha) -->
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="345"/>
+                <ColumnDefinition Width="10"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+
+            <!-- COLUMNA IZQUIERDA: METADATOS DE war3campaign.w3f -->
+            <Border Grid.Column="0" Background="{DynamicResource Win10PanelBg}" BorderBrush="{DynamicResource Win10Border}" BorderThickness="1" Padding="10">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel>
+                        <TextBlock Text="1. INFORMACIÓN DE LA CAMPAÑA" FontWeight="Bold" FontSize="11" Foreground="{DynamicResource ThemeAccentText}" Margin="0,0,0,8"/>
+
+                        <TextBlock Text="Nombre de la Campaña:" FontSize="11" FontWeight="SemiBold"/>
+                        <TextBox x:Name="TxtCampName" Style="{StaticResource Win10TextBox}" Margin="0,2,0,8"/>
+
+                        <TextBlock Text="Texto de Dificultad:" FontSize="11" FontWeight="SemiBold"/>
+                        <TextBox x:Name="TxtCampDifficulty" Style="{StaticResource Win10TextBox}" Margin="0,2,0,8"/>
+
+                        <TextBlock Text="Autor:" FontSize="11" FontWeight="SemiBold"/>
+                        <TextBox x:Name="TxtCampAuthor" Style="{StaticResource Win10TextBox}" Margin="0,2,0,8"/>
+
+                        <TextBlock Text="Descripción:" FontSize="11" FontWeight="SemiBold"/>
+                        <TextBox x:Name="TxtCampDesc"
+                                 Style="{StaticResource Win10TextBox}"
+                                 Height="85"
+                                 AcceptsReturn="True"
+                                 TextWrapping="Wrap"
+                                 VerticalScrollBarVisibility="Auto"
+                                 Margin="0,2,0,10"/>
+
+                        <TextBlock Text="Interfaz / Raza del Menú:" FontSize="11" FontWeight="SemiBold"/>
+                        <ComboBox x:Name="CmbCampRace" SelectedIndex="0" Margin="0,2,0,8">
+                            <ComboBoxItem Content="Humanos (Alianza)" Tag="Human"/>
+                            <ComboBoxItem Content="Orcos (Horda)" Tag="Orc"/>
+                            <ComboBoxItem Content="No-Muertos (Azote)" Tag="Undead"/>
+                            <ComboBoxItem Content="Elfos Nocturnos" Tag="NightElf"/>
+                        </ComboBox>
+
+                        <TextBlock Text="Pantalla de Fondo 3D (Índice 0..8 o -1 Custom):" FontSize="11" FontWeight="SemiBold"/>
+                        <TextBox x:Name="TxtCampBgIndex" Style="{StaticResource Win10TextBox}" Text="0" Margin="0,2,0,6"/>
+
+                        <TextBlock Text="Modelo Fondo Custom (.mdx opcional):" FontSize="11" FontWeight="SemiBold"/>
+                        <TextBox x:Name="TxtCampCustomBg" Style="{StaticResource Win10TextBox}" Margin="0,2,0,8"/>
+
+                        <CheckBox x:Name="ChkCampVarDiff" Content="Niveles de dificultad variables" IsChecked="True" Margin="0,0,0,4"/>
+                        <CheckBox x:Name="ChkCampExpansion" Content="Requiere The Frozen Throne (TFT 1.27b)" IsChecked="True"/>
+                    </StackPanel>
+                </ScrollViewer>
+            </Border>
+
+            <!-- COLUMNA DERECHA: LISTA DE MISIONES / CAPÍTULOS E INTEGRACIÓN CON W3 STUDIO -->
+            <Border Grid.Column="2" Background="{DynamicResource Win10PanelBg}" BorderBrush="{DynamicResource Win10Border}" BorderThickness="1" Padding="10">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+
+                    <DockPanel Grid.Row="0" Margin="0,0,0,8">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                            <Button Content="➕ Añadir Mapa del Disco..." Style="{StaticResource Win10ClassicButton}" Padding="8,3" Margin="0,0,4,0" Click="BtnAddMapFromDisk_Click"/>
+                            <Button Content="📥 Incrustar Mapa Actual del Editor" Style="{StaticResource Win10ClassicButton}" Padding="8,3" Margin="0,0,4,0" Click="BtnAddCurrentEditorMap_Click"/>
+                            <Button Content="▲" Width="28" Style="{StaticResource Win10ClassicButton}" Margin="0,0,3,0" Click="BtnMoveChapterUp_Click"/>
+                            <Button Content="▼" Width="28" Style="{StaticResource Win10ClassicButton}" Margin="0,0,3,0" Click="BtnMoveChapterDown_Click"/>
+                            <Button Content="🗑" Width="28" Style="{StaticResource Win10ClassicButton}" Click="BtnRemoveChapter_Click"/>
+                        </StackPanel>
+                        <TextBlock Text="2. MISIONES Y BOTONES DE CAPÍTULO" FontWeight="Bold" FontSize="11" Foreground="{DynamicResource ThemeAccentText}" VerticalAlignment="Center"/>
+                    </DockPanel>
+
+                    <DataGrid x:Name="GridChapters"
+                              Grid.Row="1"
+                              AutoGenerateColumns="False"
+                              CanUserAddRows="False"
+                              RowHeaderWidth="0"
+                              Background="{DynamicResource ThemeInputBg}"
+                              SelectionChanged="GridChapters_SelectionChanged">
+                        <DataGrid.Columns>
+                            <DataGridCheckBoxColumn Header="Visible" Binding="{Binding VisibleInitially, UpdateSourceTrigger=PropertyChanged}" Width="58"/>
+                            <DataGridTextColumn Header="Capítulo" Binding="{Binding ChapterTitle, UpdateSourceTrigger=PropertyChanged}" Width="130"/>
+                            <DataGridTextColumn Header="Título del Botón" Binding="{Binding MapTitle, UpdateSourceTrigger=PropertyChanged}" Width="*"/>
+                            <DataGridTextColumn Header="Archivo en .w3n" Binding="{Binding MapFileName, UpdateSourceTrigger=PropertyChanged}" Width="140"/>
+                            <DataGridTextColumn Header="Estado" Binding="{Binding StatusBadge}" IsReadOnly="True" Width="135"/>
+                        </DataGrid.Columns>
+                    </DataGrid>
+
+                    <!-- FLUJO INTEGRADO TIPO KFWE: ABRIR MAPA DE CAMPAÑA EN W3 STUDIO Y RE-EMPAQUETAR -->
+                    <Border Grid.Row="2" Background="{DynamicResource ThemeInputBg}" BorderBrush="{DynamicResource Win10Border}" BorderThickness="1" Padding="8" Margin="0,8,0,0">
+                        <WrapPanel Orientation="Horizontal">
+                            <Button Content="🗺 Abrir y Editar este Mapa en W3 Studio (con JassHelper)"
+                                    Style="{StaticResource Win10ClassicButton}"
+                                    FontWeight="SemiBold"
+                                    Padding="10,4"
+                                    Margin="0,0,6,0"
+                                    Click="BtnOpenSelectedMapInEditor_Click"/>
+                            <Button Content="🔄 Actualizar Capítulo con el Mapa Abierto en W3 Studio"
+                                    Style="{StaticResource Win10ClassicButton}"
+                                    Padding="10,4"
+                                    Margin="0,0,6,0"
+                                    ToolTip="Guarda y compila el mapa abierto actualmente en W3 Studio e incrusta su binario actualizado en el capítulo seleccionado"
+                                    Click="BtnSyncBackCurrentEditorMap_Click"/>
+                            <Button Content="📤 Extraer Mapa a Disco..."
+                                    Style="{StaticResource Win10ClassicButton}"
+                                    Padding="10,4"
+                                    Click="BtnExtractSelectedMap_Click"/>
+                        </WrapPanel>
+                    </Border>
+                </Grid>
+            </Border>
+        </Grid>
+
+        <!-- PIE DE VENTANA -->
+        <DockPanel Grid.Row="2" Margin="0,8,0,0" LastChildFill="False">
+            <TextBlock x:Name="TxtCampaignStatus" DockPanel.Dock="Left" VerticalAlignment="Center" Foreground="{DynamicResource ThemeTextMuted}" FontSize="11"
+                       Text="Puedes editar directamente celdas de Capítulo y Título en la tabla y abrir cualquier misión en el visor 3D."/>
+            <Button DockPanel.Dock="Right" Content="Cerrar" Width="95" Height="28" Style="{StaticResource Win10ClassicButton}" Click="BtnClose_Click"/>
+        </DockPanel>
+    </Grid>
+</Window>

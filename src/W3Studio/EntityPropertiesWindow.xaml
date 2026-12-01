@@ -228,30 +228,57 @@
                             </Grid>
                         </StackPanel>
 
-                        <!-- Posición y Escala colapsables -->
-                        <Expander x:Name="ExpAdvancedPos" Header="Posición en Mapa y Escala (Avanzado)"
+                        <!-- Posición, Altura Z y Escala X/Y/Z sin límites -->
+                        <Expander x:Name="ExpAdvancedPos" Header="Posición en Mapa, Altura Z Libre y Escala 3D (No-Limits)"
                                   IsExpanded="False" Foreground="#9AA4B2" Margin="0,6,0,0">
-                            <Grid Margin="0,8,0,0">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="10"/>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="10"/>
-                                    <ColumnDefinition Width="*"/>
-                                </Grid.ColumnDefinitions>
-                                <StackPanel Grid.Column="0">
-                                    <TextBlock Text="Posición X" FontSize="11" Foreground="#9AA4B2" Margin="0,0,0,3"/>
-                                    <TextBox x:Name="TxtPosX"/>
-                                </StackPanel>
-                                <StackPanel Grid.Column="2">
-                                    <TextBlock Text="Posición Y" FontSize="11" Foreground="#9AA4B2" Margin="0,0,0,3"/>
-                                    <TextBox x:Name="TxtPosY"/>
-                                </StackPanel>
-                                <StackPanel Grid.Column="4">
-                                    <TextBlock Text="Escala" FontSize="11" Foreground="#9AA4B2" Margin="0,0,0,3"/>
-                                    <TextBox x:Name="TxtScale"/>
-                                </StackPanel>
-                            </Grid>
+                            <StackPanel Margin="0,8,0,0">
+                                <Grid Margin="0,0,0,8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="8"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="8"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock Text="Posición X" FontSize="11" Foreground="#9AA4B2" Margin="0,0,0,3"/>
+                                        <TextBox x:Name="TxtPosX"/>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2">
+                                        <TextBlock Text="Posición Y" FontSize="11" Foreground="#9AA4B2" Margin="0,0,0,3"/>
+                                        <TextBox x:Name="TxtPosY"/>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="4">
+                                        <TextBlock Text="Altura Z Libre" FontSize="11" Foreground="#38BDF8" Margin="0,0,0,3"/>
+                                        <TextBox x:Name="TxtPosZ"/>
+                                    </StackPanel>
+                                </Grid>
+
+                                <CheckBox x:Name="ChkUniformScale" Content="Escala uniforme (X = Y = Z)" IsChecked="True" Margin="0,0,0,6"
+                                          Checked="ChkUniformScale_Changed" Unchecked="ChkUniformScale_Changed"/>
+
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="8"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="8"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock Text="Escala X (0.01..100)" FontSize="11" Foreground="#9AA4B2" Margin="0,0,0,3"/>
+                                        <TextBox x:Name="TxtScale" TextChanged="TxtScale_TextChanged"/>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2">
+                                        <TextBlock Text="Escala Y" FontSize="11" Foreground="#9AA4B2" Margin="0,0,0,3"/>
+                                        <TextBox x:Name="TxtScaleY" IsEnabled="False"/>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="4">
+                                        <TextBlock Text="Escala Z" FontSize="11" Foreground="#9AA4B2" Margin="0,0,0,3"/>
+                                        <TextBox x:Name="TxtScaleZ" IsEnabled="False"/>
+                                    </StackPanel>
+                                </Grid>
+                            </StackPanel>
                         </Expander>
                     </StackPanel>
                 </ScrollViewer>

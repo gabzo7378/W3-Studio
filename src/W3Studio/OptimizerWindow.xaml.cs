@@ -161,6 +161,7 @@ public partial class OptimizerWindow : Window
         ChkCompactJassWhitespace.IsChecked = true;
         ChkInlineTrigStrings.IsChecked = true;
         ChkRemoveDebugLines.IsChecked = true;
+        ChkAutoNullJassLocals.IsChecked = true;
         ChkCompressJassNames.IsChecked = true;
         ChkValidateWithPjass.IsChecked = true;
 
@@ -169,7 +170,15 @@ public partial class OptimizerWindow : Window
         ChkCleanObjectDataStrings.IsChecked = true;
         ChkRemoveEditorSoundsFile.IsChecked = false;
         ChkRemoveEditorCamerasFile.IsChecked = false;
+        ChkRemoveEditorRegionsFile.IsChecked = false;
         ChkRemoveMapPreviewImage.IsChecked = false;
+
+        ChkOptimizeSlkObjects.IsChecked = false;
+        ChkCleanMdxModels.IsChecked = true;
+        ChkReduceMdxKeyframes.IsChecked = false;
+        ChkStripIconMipmaps.IsChecked = true;
+        CmbMaxModelTextureSize.SelectedIndex = 0;
+        CmbBlpJpegQuality.SelectedIndex = 0;
 
         ChkRecompressAllMpqFiles.IsChecked = true;
         ChkRemoveListfileAndAttributes.IsChecked = false;
@@ -182,6 +191,7 @@ public partial class OptimizerWindow : Window
         ChkCompactJassWhitespace.IsChecked = true;
         ChkInlineTrigStrings.IsChecked = true;
         ChkRemoveDebugLines.IsChecked = true;
+        ChkAutoNullJassLocals.IsChecked = true;
         ChkCompressJassNames.IsChecked = true;
         ChkValidateWithPjass.IsChecked = true;
 
@@ -190,7 +200,15 @@ public partial class OptimizerWindow : Window
         ChkCleanObjectDataStrings.IsChecked = true;
         ChkRemoveEditorSoundsFile.IsChecked = true;
         ChkRemoveEditorCamerasFile.IsChecked = true;
+        ChkRemoveEditorRegionsFile.IsChecked = true;
         ChkRemoveMapPreviewImage.IsChecked = false;
+
+        ChkOptimizeSlkObjects.IsChecked = true;
+        ChkCleanMdxModels.IsChecked = true;
+        ChkReduceMdxKeyframes.IsChecked = true;
+        ChkStripIconMipmaps.IsChecked = true;
+        CmbMaxModelTextureSize.SelectedIndex = 1; // 512px
+        CmbBlpJpegQuality.SelectedIndex = 2; // 75%
 
         ChkRecompressAllMpqFiles.IsChecked = true;
         ChkRemoveListfileAndAttributes.IsChecked = true;
@@ -203,15 +221,24 @@ public partial class OptimizerWindow : Window
         ChkCompactJassWhitespace.IsChecked = true;
         ChkInlineTrigStrings.IsChecked = true;
         ChkRemoveDebugLines.IsChecked = true;
+        ChkAutoNullJassLocals.IsChecked = true;
         ChkCompressJassNames.IsChecked = false;
         ChkValidateWithPjass.IsChecked = true;
 
         ChkRemoveEditorTriggerFiles.IsChecked = false;
         ChkCleanUnusedWtsStrings.IsChecked = true;
-        ChkCleanObjectDataStrings.IsChecked = false;
+        ChkCleanObjectDataStrings.IsChecked = true;
         ChkRemoveEditorSoundsFile.IsChecked = false;
         ChkRemoveEditorCamerasFile.IsChecked = false;
+        ChkRemoveEditorRegionsFile.IsChecked = false;
         ChkRemoveMapPreviewImage.IsChecked = false;
+
+        ChkOptimizeSlkObjects.IsChecked = false;
+        ChkCleanMdxModels.IsChecked = true;
+        ChkReduceMdxKeyframes.IsChecked = false;
+        ChkStripIconMipmaps.IsChecked = true;
+        CmbMaxModelTextureSize.SelectedIndex = 0;
+        CmbBlpJpegQuality.SelectedIndex = 0;
 
         ChkRecompressAllMpqFiles.IsChecked = true;
         ChkRemoveListfileAndAttributes.IsChecked = false;
@@ -224,12 +251,21 @@ public partial class OptimizerWindow : Window
         if (CmbMpqBlockSize.SelectedItem is ComboBoxItem item && ushort.TryParse(item.Tag?.ToString(), out var parsed))
             blockSize = parsed;
 
+        int maxTexSize = 0;
+        if (CmbMaxModelTextureSize.SelectedItem is ComboBoxItem texItem && int.TryParse(texItem.Tag?.ToString(), out var parsedTex))
+            maxTexSize = parsedTex;
+
+        int blpQuality = 0;
+        if (CmbBlpJpegQuality.SelectedItem is ComboBoxItem qItem && int.TryParse(qItem.Tag?.ToString(), out var parsedQ))
+            blpQuality = parsedQ;
+
         return new MapOptimizerOptions
         {
             RemoveJassComments = ChkRemoveJassComments.IsChecked == true,
             CompactJassWhitespace = ChkCompactJassWhitespace.IsChecked == true,
             InlineTrigStrings = ChkInlineTrigStrings.IsChecked == true,
             RemoveDebugLines = ChkRemoveDebugLines.IsChecked == true,
+            AutoNullJassLocals = ChkAutoNullJassLocals.IsChecked == true,
             CompressJassNames = ChkCompressJassNames.IsChecked == true,
             ValidateWithPjass = ChkValidateWithPjass.IsChecked == true,
 
@@ -238,7 +274,15 @@ public partial class OptimizerWindow : Window
             CleanObjectDataStrings = ChkCleanObjectDataStrings.IsChecked == true,
             RemoveEditorSoundsFile = ChkRemoveEditorSoundsFile.IsChecked == true,
             RemoveEditorCamerasFile = ChkRemoveEditorCamerasFile.IsChecked == true,
+            RemoveEditorRegionsFile = ChkRemoveEditorRegionsFile.IsChecked == true,
             RemoveMapPreviewImage = ChkRemoveMapPreviewImage.IsChecked == true,
+
+            OptimizeSlkObjects = ChkOptimizeSlkObjects.IsChecked == true,
+            CleanMdxModels = ChkCleanMdxModels.IsChecked == true,
+            ReduceMdxKeyframes = ChkReduceMdxKeyframes.IsChecked == true,
+            StripIconMipmaps = ChkStripIconMipmaps.IsChecked == true,
+            MaxModelTextureSize = maxTexSize,
+            BlpJpegQuality = blpQuality,
 
             RecompressAllMpqFiles = ChkRecompressAllMpqFiles.IsChecked == true,
             RemoveListfileAndAttributes = ChkRemoveListfileAndAttributes.IsChecked == true,
@@ -303,10 +347,16 @@ public partial class OptimizerWindow : Window
 
                 LblBeforeAfter.Text = $"{MapOptimizerService.FormatBytes(result.OriginalFileBytes)} ➔ {MapOptimizerService.FormatBytes(result.OptimizedFileBytes)}";
                 LblSavedStats.Text = $"{MapOptimizerService.FormatBytes(result.SavedBytes)} ({result.SavedPercent:F1}%)";
-                LblScriptStats.Text = $"{result.ObfuscatedIdentifiers} renombres | PJASS: {(options.ValidateWithPjass ? (result.PjassPassed ? "OK" : "Fallback") : "Omitido")}";
+                LblScriptStats.Text = $"{result.ObfuscatedIdentifiers} ren. | {result.BlpTexturesOptimized} BLP | {result.MdxModelsCleaned} MDX | PJASS: {(options.ValidateWithPjass ? (result.PjassPassed ? "OK" : "Fallback") : "Omitido")}";
 
                 MessageBox.Show(
-                    $"¡Mapa optimizado con éxito!\n\nOriginal: {MapOptimizerService.FormatBytes(result.OriginalFileBytes)}\nOptimizado: {MapOptimizerService.FormatBytes(result.OptimizedFileBytes)}\nAhorro: {MapOptimizerService.FormatBytes(result.SavedBytes)} ({result.SavedPercent:F1}%)\nArchivos MPQ: {result.FilesBefore} ➔ {result.FilesAfter}",
+                    $"¡Mapa optimizado con éxito!\n\n" +
+                    $"Original: {MapOptimizerService.FormatBytes(result.OriginalFileBytes)}\n" +
+                    $"Optimizado: {MapOptimizerService.FormatBytes(result.OptimizedFileBytes)}\n" +
+                    $"Ahorro: {MapOptimizerService.FormatBytes(result.SavedBytes)} ({result.SavedPercent:F1}%)\n" +
+                    $"Archivos MPQ: {result.FilesBefore} ➔ {result.FilesAfter}\n" +
+                    $"WTS incrustados (JASS/Objetos): {result.InlinedStrings} / {result.ObjectStringsInlined} | SLK: {result.SlkFieldsMigrated} campos\n" +
+                    $"MDX limpiados: {result.MdxModelsCleaned} (-{result.MdxKeysRemoved} keys) | BLP optimizados: {result.BlpTexturesOptimized}",
                     "WC3 Map Optimizer 5.0",
                     MessageBoxButton.OK,
                     MessageBoxImage.Information);

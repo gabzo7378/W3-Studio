@@ -9,12 +9,15 @@ namespace W3Studio.Services;
 public static class PlacementTransformHelper
 {
     public const float DefaultBuildingAngleRadians = (float)(270.0 * Math.PI / 180.0);
-    public const float MinEntityScale = 0.1f;
-    public const float MaxEntityScale = 20.0f;
+    public const float MinEntityScale = 0.01f;
+    public const float MaxEntityScale = 100.0f;
 
     public static float ClampEntityScale(float scale) => Math.Clamp(scale, MinEntityScale, MaxEntityScale);
 
-    public static float NudgeHeight(float currentZ, float deltaZ) => Math.Clamp(currentZ + deltaZ, -2048f, 4096f);
+    public static (float ScaleX, float ScaleY, float ScaleZ) ClampNonUniformScale(float sx, float sy, float sz) =>
+        (ClampEntityScale(sx), ClampEntityScale(sy), ClampEntityScale(sz));
+
+    public static float NudgeHeight(float currentZ, float deltaZ) => Math.Clamp(currentZ + deltaZ, -16384f, 16384f);
 
     public static (float AngleRadians, float Scale, int Variation) RollPlacementTransform(
         bool isDoodad,

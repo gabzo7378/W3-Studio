@@ -31,42 +31,102 @@ public class JassCompilerService
 
         await Task.Run(() =>
         {
-            // 1. Built-in 1.27b Compatibility & Structural Analysis
-            Run127bCompatibilityChecks(scriptText, sourceLabel, result);
+            // 1. Check if script contains vJASS / Zinc / scattered globals constructs
+            var hasVjassConstructs = NativeVjassTranspilerService.ContainsVjassOrZincConstructs(scriptText) ||
+                Regex.IsMatch(
+                    scriptText,
+                    @"\b(library|library_once|endlibrary|scope|endscope|struct|endstruct|method|endmethod|textmacro|runtextmacro|static\s+if)\b|//!\s*(import|external|textmacro|runtextmacro|zinc|novjass)",
+                    RegexOptions.Multiline);
 
-            // 2. Check if script contains uncompiled vJASS constructs
-            var hasVjassConstructs = Regex.IsMatch(
-                scriptText,
-                @"\b(library|endlibrary|scope|endscope|struct|endstruct|method|endmethod|textmacro|runtextmacro)\b|//!\s*(import|external|textmacro|runtextmacro|zinc)",
-                RegexOptions.Multiline);
-
+            var commonJ = settings.CommonJPath;
+            var blizzardJ = settings.BlizzardJPath;
             var tempDir = Path.Combine(Path.GetTempPath(), "W3Studio_Compile");
             Directory.CreateDirectory(tempDir);
             var inputScriptPath = Path.Combine(tempDir, "war3map_input.j");
             var outputScriptPath = Path.Combine(tempDir, "war3map_output.j");
-            File.WriteAllText(inputScriptPath, scriptText, new UTF8Encoding(false));
 
-            var commonJ = settings.CommonJPath;
-            var blizzardJ = settings.BlizzardJPath;
+            if (hasVjassConstructs && settings.EnableNativeVjassCompiler)
+            {
+                // 2A. Native C# vJASS + Zinc Transpiler (instant, zero 32-bit external dependency)
+                var baseDir = File.Exists(sourceLabel) ? Path.GetDirectoryName(sourceLabel) : null;
+                var transpile = NativeVjassTranspilerService.Transpile(scriptText, sourceLabel, baseDir);
+                foreach (var diag in transpile.Diagnostics)
+                {
+                    result.Diagnostics.Add(diag);
+                    if (string.Equals(diag.Severity, "Error", StringComparison.OrdinalIgnoreCase))
+                        result.ErrorCount++;
+                    else if (string.Equals(diag.Severity, "Warning", StringComparison.OrdinalIgnoreCase))
+                        result.WarningCount++;
+                }
 
-            if (hasVjassConstructs && File.Exists(settings.CliJassHelperPath) && File.Exists(commonJ) && File.Exists(blizzardJ))
-            {
-                RunCliJassHelper(settings, commonJ, blizzardJ, inputScriptPath, outputScriptPath, sourceLabel, result);
-            }
-            else if (File.Exists(settings.PjassPath) && File.Exists(commonJ) && File.Exists(blizzardJ))
-            {
-                RunPjass(settings.PjassPath, commonJ, blizzardJ, inputScriptPath, sourceLabel, result);
+                if (transpile.Success)
+                {
+                    result.CompiledScript = transpile.CompiledScript;
+                    Run127bCompatibilityChecks(result.CompiledScript, sourceLabel, result);
+
+                    if (result.ErrorCount == 0 && File.Exists(settings.PjassPath) && File.Exists(commonJ) && File.Exists(blizzardJ))
+                    {
+                        File.WriteAllText(outputScriptPath, result.CompiledScript, new UTF8Encoding(false));
+                        RunPjass(settings.PjassPath, commonJ, blizzardJ, outputScriptPath, sourceLabel, result);
+                    }
+                }
             }
             else
             {
-                result.Diagnostics.Add(new CompilerDiagnostic
+                // 2B. Built-in 1.27b Compatibility & Structural Analysis on JASS source
+                Run127bCompatibilityChecks(scriptText, sourceLabel, result);
+                File.WriteAllText(inputScriptPath, scriptText, new UTF8Encoding(false));
+
+                if (hasVjassConstructs && File.Exists(settings.CliJassHelperPath) && File.Exists(commonJ) && File.Exists(blizzardJ))
                 {
-                    Severity = "Info",
-                    Line = 1,
-                    Source = "Analizador 1.27b",
-                    TriggerOrFile = sourceLabel,
-                    Message = "Validación estructural y de compatibilidad 1.27b completada en memoria."
-                });
+                    RunCliJassHelper(settings, commonJ, blizzardJ, inputScriptPath, outputScriptPath, sourceLabel, result);
+                }
+                else if (File.Exists(settings.PjassPath) && File.Exists(commonJ) && File.Exists(blizzardJ))
+                {
+                    RunPjass(settings.PjassPath, commonJ, blizzardJ, inputScriptPath, sourceLabel, result);
+                }
+                else
+                {
+                    result.Diagnostics.Add(new CompilerDiagnostic
+                    {
+                        Severity = "Info",
+                        Line = 1,
+                        Source = "Analizador 1.27b",
+                        TriggerOrFile = sourceLabel,
+                        Message = "Validación estructural y de compatibilidad 1.27b completada en memoria."
+                    });
+                }
+            }
+
+            // 3. Optional Auto-Null anti-leak pass on compiled script (verified by PJass when available, with safe fallback)
+            if (result.ErrorCount == 0 && settings.EnableAutoNullLocals && !string.IsNullOrWhiteSpace(result.CompiledScript))
+            {
+                var autoNull = JassAutoNullService.Apply(result.CompiledScript, commonJ);
+                if (!autoNull.SkippedByDirective && autoNull.NullStatementsAdded > 0)
+                {
+                    bool verified = true;
+                    if (File.Exists(settings.PjassPath) && File.Exists(commonJ) && File.Exists(blizzardJ))
+                    {
+                        var autoNullPath = Path.Combine(tempDir, "war3map_autonull.j");
+                        File.WriteAllText(autoNullPath, autoNull.Script, new UTF8Encoding(false));
+                        var checkRes = new ValidationResult();
+                        RunPjass(settings.PjassPath, commonJ, blizzardJ, autoNullPath, sourceLabel, checkRes);
+                        verified = checkRes.ErrorCount == 0;
+                    }
+
+                    if (verified)
+                    {
+                        result.CompiledScript = autoNull.Script;
+                        result.Diagnostics.Add(new CompilerDiagnostic
+                        {
+                            Severity = "Info",
+                            Line = 1,
+                            Source = "Auto-Null Anti-Leaks",
+                            TriggerOrFile = sourceLabel,
+                            Message = $"Auto-Null aplicó {autoNull.NullStatementsAdded} limpieza(s) 'set x = null' en {autoNull.FunctionsUpdated} función(es) del script compilado."
+                        });
+                    }
+                }
             }
         });
 

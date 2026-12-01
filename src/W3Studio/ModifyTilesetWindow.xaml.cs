@@ -12,9 +12,11 @@ namespace W3Studio;
 
 public partial class ModifyTilesetWindow : Window
 {
-    public sealed record TileEntry(string Code, string Name, string SwatchHex, int OriginalIndex = -1)
+    public sealed record TileEntry(string Code, string Name, string SwatchHex, int OriginalIndex = -1, int VertexCount = 0)
     {
-        public string DisplayLabel => $"[{Code}] {Name}";
+        public string DisplayLabel => OriginalIndex >= 0
+            ? $"[{Code}] {Name} ({VertexCount:N0} vért.)"
+            : $"[{Code}] {Name}";
     }
 
     public sealed record CliffEntry(string Code, string Name)
@@ -56,13 +58,15 @@ public partial class ModifyTilesetWindow : Window
             _allGroundCatalog.Add(new TileEntry(t.TileId, t.DisplayName, TerrainBrushService.GetTilesetSwatchHex(t.TileId)));
         }
 
+        var usage = TerrainOperationsService.CountGroundTileUsage(project);
         for (int i = 0; i < project.Terrain.GroundTiles.Count; i++)
         {
             var code = project.Terrain.GroundTiles[i];
             var name = groundByCode.TryGetValue(code, out var def)
                 ? def.DisplayName
                 : TerrainBrushService.GetTilesetDisplayName(code);
-            _currentTiles.Add(new TileEntry(code, name, TerrainBrushService.GetTilesetSwatchHex(code), i));
+            int vCount = i < usage.Length ? usage[i] : 0;
+            _currentTiles.Add(new TileEntry(code, name, TerrainBrushService.GetTilesetSwatchHex(code), i, vCount));
         }
         LstCurrentTiles.ItemsSource = _currentTiles;
 
@@ -156,6 +160,28 @@ public partial class ModifyTilesetWindow : Window
         _currentTiles.RemoveAt(idx);
         LstCurrentTiles.SelectedIndex = Math.Min(idx, _currentTiles.Count - 1);
         UpdateSlotsCountText();
+    }
+
+    private void BtnPurgeUnusedTiles_Click(object sender, RoutedEventArgs e)
+    {
+        int removed = 0;
+        for (int i = _currentTiles.Count - 1; i >= 0 && _currentTiles.Count > 1; i--)
+        {
+            if (_currentTiles[i].OriginalIndex >= 0 && _currentTiles[i].VertexCount == 0)
+            {
+                _currentTiles.RemoveAt(i);
+                removed++;
+            }
+        }
+        UpdateSlotsCountText();
+        MessageBox.Show(
+            this,
+            removed > 0
+                ? $"Se eliminaron {removed} textura(s) con 0 vértices pintados. Ahora tienes {16 - _currentTiles.Count} slot(s) libres."
+                : "Todas las texturas actuales tienen al menos 1 vértice pintado en el mapa.",
+            "Compactar Slots de Suelo",
+            MessageBoxButton.OK,
+            MessageBoxImage.Information);
     }
 
     private void BtnMoveUp_Click(object sender, RoutedEventArgs e)

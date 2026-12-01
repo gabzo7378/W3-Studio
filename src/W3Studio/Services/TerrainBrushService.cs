@@ -21,7 +21,11 @@ namespace W3Studio.Services
         Lower,
         Plateau,
         Noise,
-        Smooth
+        Smooth,
+        Slope,
+        SetExactHeight,
+        Terrace,
+        ThermalErosion
     }
 
     public enum TerrainBrushShape
@@ -74,11 +78,14 @@ namespace W3Studio.Services
         public bool ApplyHeight { get; set; }
         public TerrainHeightTool HeightTool { get; set; } = TerrainHeightTool.None;
         public float HeightStrength { get; set; } = 1.0f;
+        public float TargetExactZ { get; set; } = 0f;
+        public float TerraceStepZ { get; set; } = 64f;
+        public bool NoLimitsMode { get; set; }
 
         public TerrainBoundaryTool BoundaryTool { get; set; } = TerrainBoundaryTool.None;
         public TerrainPathingTool PathingTool { get; set; } = TerrainPathingTool.None;
 
-        public int BrushSize { get; set; } = 2; // 1..16 (clásicos: 1, 2, 3, 5, 8, 12, 16)
+        public int BrushSize { get; set; } = 2; // 1..32 (estándar 1..16 + No-Limits hasta 32)
         public TerrainBrushShape Shape { get; set; } = TerrainBrushShape.Circle;
     }
 
@@ -90,6 +97,11 @@ namespace W3Studio.Services
         public bool AnchorIsWater { get; set; }
         public float AnchorWorldZ { get; set; }
         public bool HasAnchor { get; set; }
+
+        public bool HasSlopeOrigin { get; set; }
+        public float SlopeOriginX { get; set; }
+        public float SlopeOriginY { get; set; }
+        public float SlopeOriginZ { get; set; }
     }
 
     public sealed class TerrainCornerPatch
@@ -215,7 +227,7 @@ namespace W3Studio.Services
             int capH = capMaxY - capMinY + 1;
 
             byte[] beforeBytes = new byte[capW * capH * 7];
-            float[,]? snapshotZ = (opts.ApplyHeight && opts.HeightTool == TerrainHeightTool.Smooth)
+            float[,]? snapshotZ = (opts.ApplyHeight && (opts.HeightTool == TerrainHeightTool.Smooth || opts.HeightTool == TerrainHeightTool.ThermalErosion))
                 ? new float[capW, capH]
                 : null;
 
@@ -303,7 +315,7 @@ namespace W3Studio.Services
                         switch (opts.CliffTool)
                         {
                             case TerrainCliffTool.SameLevel:
-                                layer = Math.Clamp(state.AnchorLayer, 0, 14);
+                                layer = Math.Clamp(state.AnchorLayer, 0, opts.NoLimitsMode ? 15 : 14);
                                 flags &= unchecked((byte)~0x10);
                                 if (!state.AnchorIsWater)
                                     flags &= unchecked((byte)~0x40);
@@ -315,9 +327,10 @@ namespace W3Studio.Services
                                 break;
 
                             case TerrainCliffTool.IncreaseOne:
+                                int maxCliffLvl = opts.NoLimitsMode ? 15 : 14;
                                 layer = isStrokeStart || !state.HasAnchor
-                                    ? Math.Clamp(state.AnchorLayer + 1, 0, 14)
-                                    : Math.Clamp(Math.Max(layer, state.AnchorLayer + 1), 0, 14);
+                                    ? Math.Clamp(state.AnchorLayer + 1, 0, maxCliffLvl)
+                                    : Math.Clamp(Math.Max(layer, state.AnchorLayer + 1), 0, maxCliffLvl);
                                 flags &= unchecked((byte)~0x10);
                                 float raisedZ = ((gHeightRaw - 8192f) / 4f) + ((layer - 2) * 128f);
                                 float existingWaterZ = (((waterRaw & 0x3FFF) - 8192f) / 4f) - 89.6f;
@@ -326,7 +339,7 @@ namespace W3Studio.Services
                                 break;
 
                             case TerrainCliffTool.DecreaseOne:
-                                int decTarget = Math.Clamp(state.AnchorLayer - 1, 0, 14);
+                                int decTarget = Math.Clamp(state.AnchorLayer - 1, 0, opts.NoLimitsMode ? 15 : 14);
                                 layer = Math.Min(layer, decTarget);
                                 flags &= unchecked((byte)~0x10);
                                 break;
@@ -393,6 +406,45 @@ namespace W3Studio.Services
                                     }
                                 }
                                 break;
+
+                            case TerrainHeightTool.SetExactHeight:
+                                newZ = currentZ + (opts.TargetExactZ - currentZ) * Math.Clamp((0.55f + 0.45f * smoothFalloff) * strength, 0.30f, 1.0f);
+                                break;
+
+                            case TerrainHeightTool.Terrace:
+                                float stepZ = Math.Clamp(opts.TerraceStepZ, 16f, 512f);
+                                float quantizedZ = MathF.Round(currentZ / stepZ) * stepZ;
+                                newZ = currentZ + (quantizedZ - currentZ) * Math.Clamp((0.50f + 0.50f * smoothFalloff) * strength, 0.25f, 1.0f);
+                                break;
+
+                            case TerrainHeightTool.ThermalErosion:
+                                if (snapshotZ != null)
+                                {
+                                    float curSnap = snapshotZ[cx - capMinX, cy - capMinY];
+                                    float talusThreshold = 42f; // ~18° natural talus per 128-unit cell
+                                    float maxDrop = 0f;
+                                    float lowestNeighbor = curSnap;
+                                    for (int ny = Math.Max(capMinY, cy - 1); ny <= Math.Min(capMaxY, cy + 1); ny++)
+                                    {
+                                        for (int nx = Math.Max(capMinX, cx - 1); nx <= Math.Min(capMaxX, cx + 1); nx++)
+                                        {
+                                            if (nx == cx && ny == cy) continue;
+                                            float nz = snapshotZ[nx - capMinX, ny - capMinY];
+                                            float diagScale = (nx != cx && ny != cy) ? 1.4142f : 1.0f;
+                                            float diff = curSnap - nz;
+                                            if (diff > talusThreshold * diagScale && diff > maxDrop)
+                                            {
+                                                maxDrop = diff - talusThreshold * diagScale;
+                                                lowestNeighbor = nz + talusThreshold * diagScale;
+                                            }
+                                        }
+                                    }
+                                    if (maxDrop > 0.01f)
+                                    {
+                                        newZ = currentZ + (lowestNeighbor - currentZ) * Math.Clamp(0.45f * smoothFalloff * strength, 0.10f, 0.85f);
+                                    }
+                                }
+                                break;
                         }
 
                         float relZ = newZ - ((layer - 2) * 128f);
@@ -409,8 +461,8 @@ namespace W3Studio.Services
                 }
             }
 
-            // 4. Restricciones de bordes de acantilado WE 1.27b (delta <= 2 niveles entre vecinos) y limpieza de rampas huérfanas
-            if (needLayerTopologyPass)
+            // 4. Restricciones de bordes de acantilado WE 1.27b (delta <= 2 niveles entre vecinos) — omitidas si No-Limits JNGP está activo
+            if (needLayerTopologyPass && !opts.NoLimitsMode)
             {
                 bool pullingUp = opts.CliffTool == TerrainCliffTool.IncreaseOne ||
                                  (opts.CliffTool == TerrainCliffTool.SameLevel && state.AnchorLayer >= 2);
@@ -655,6 +707,109 @@ namespace W3Studio.Services
                 (flagsAndTex & 0x40) != 0,
                 (flagsAndTex & 0x10) != 0,
                 (flagsAndTex & 0x80) != 0);
+        }
+
+        /// <summary>
+        /// Carves a smooth linear slope corridor of width <see cref="TerrainBrushOptions.BrushSize"/>
+        /// connecting world point A (<paramref name="x0"/>, <paramref name="y0"/>, <paramref name="z0"/>)
+        /// to world point B (<paramref name="x1"/>, <paramref name="y1"/>, <paramref name="z1"/>).
+        /// </summary>
+        public static TerrainDabResult ApplySlopeBetweenPoints(
+            MapProject project,
+            float x0,
+            float y0,
+            float z0,
+            float x1,
+            float y1,
+            float z1,
+            TerrainBrushOptions opts)
+        {
+            var result = new TerrainDabResult();
+            var t = project?.Terrain;
+            var raw = t?.RawW3eBytes;
+            if (t == null || raw == null || t.GridWidth <= 1 || t.GridHeight <= 1)
+                return result;
+
+            int w = t.GridWidth;
+            int h = t.GridHeight;
+            int headerLen = GetW3eCornerDataOffset(raw);
+            if (headerLen < 0 || raw.Length < headerLen + w * h * 7)
+                return result;
+
+            float ax = (x0 - t.OffsetX) / 128f;
+            float ay = (y0 - t.OffsetY) / 128f;
+            float bx = (x1 - t.OffsetX) / 128f;
+            float by = (y1 - t.OffsetY) / 128f;
+
+            float abx = bx - ax;
+            float aby = by - ay;
+            float lenSq = abx * abx + aby * aby;
+            float radius = GetBrushRadiusInCells(opts.BrushSize) + 0.5f;
+            float blendStrength = Math.Clamp(opts.HeightStrength, 0.25f, 1.0f);
+
+            int minX = Math.Max(0, (int)MathF.Floor(MathF.Min(ax, bx) - radius - 1f));
+            int maxX = Math.Min(w - 1, (int)MathF.Ceiling(MathF.Max(ax, bx) + radius + 1f));
+            int minY = Math.Max(0, (int)MathF.Floor(MathF.Min(ay, by) - radius - 1f));
+            int maxY = Math.Min(h - 1, (int)MathF.Ceiling(MathF.Max(ay, by) + radius + 1f));
+
+            int dirtyMinX = int.MaxValue, dirtyMaxX = int.MinValue;
+            int dirtyMinY = int.MaxValue, dirtyMaxY = int.MinValue;
+
+            for (int cy = minY; cy <= maxY; cy++)
+            {
+                for (int cx = minX; cx <= maxX; cx++)
+                {
+                    float uParam = lenSq > 1e-4f
+                        ? Math.Clamp(((cx - ax) * abx + (cy - ay) * aby) / lenSq, 0f, 1f)
+                        : 1f;
+                    float projX = ax + abx * uParam;
+                    float projY = ay + aby * uParam;
+                    float dist = GetBrushDistance(cx - projX, cy - projY, opts.Shape);
+                    if (dist > radius)
+                        continue;
+
+                    float edgeRatio = Math.Clamp(1f - (dist / Math.Max(radius, 0.5f)), 0f, 1f);
+                    // Flat inner core (inner 55% gets 100% ramp height) + smooth cosine shoulder
+                    float weight = edgeRatio >= 0.45f
+                        ? 1.0f
+                        : (0.5f - 0.5f * MathF.Cos(MathF.PI * (edgeRatio / 0.45f)));
+                    weight *= blendStrength;
+
+                    int off = headerLen + (cy * w + cx) * 7;
+                    ushort oldRawH = BitConverter.ToUInt16(raw, off);
+                    int layer = raw[off + 6] & 0x0F;
+                    float currentZ = ((oldRawH - 8192f) / 4f) + ((layer - 2) * 128f);
+                    float rampZ = z0 + (z1 - z0) * uParam;
+                    float newZ = currentZ + (rampZ - currentZ) * weight;
+
+                    float relZ = newZ - ((layer - 2) * 128f);
+                    ushort newRawH = (ushort)Math.Clamp((int)MathF.Round(relZ * 4f + 8192f), 0, 16383);
+                    if (newRawH == oldRawH)
+                        continue;
+
+                    raw[off] = (byte)(newRawH & 0xFF);
+                    raw[off + 1] = (byte)((newRawH >> 8) & 0xFF);
+
+                    result.Modified = true;
+                    dirtyMinX = Math.Min(dirtyMinX, cx);
+                    dirtyMaxX = Math.Max(dirtyMaxX, cx);
+                    dirtyMinY = Math.Min(dirtyMinY, cy);
+                    dirtyMaxY = Math.Max(dirtyMaxY, cy);
+                    result.Patches.Add(SyncCornerArraysFromRaw(t, raw, cx, cy, off));
+                }
+            }
+
+            if (result.Modified)
+            {
+                result.MinX = dirtyMinX;
+                result.MaxX = dirtyMaxX;
+                result.MinY = dirtyMinY;
+                result.MaxY = dirtyMaxY;
+                project!.HasTerrainEdits = true;
+                project.RawMpqFiles["war3map.w3e"] = raw;
+            }
+
+            return result;
         }
 
         public static float GetBrushRadiusInCells(int brushSize)

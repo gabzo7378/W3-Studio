@@ -242,6 +242,7 @@
             <Grid Grid.Column="2" Background="{DynamicResource Win10WindowBg}">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="46"/>
+                    <RowDefinition Height="Auto"/>
                     <RowDefinition Height="*"/>
                 </Grid.RowDefinitions>
                 <!-- Encabezado del Trigger Seleccionado -->
@@ -279,8 +280,72 @@
                         </StackPanel>
                     </DockPanel>
                 </Border>
+
+                <!-- BARRA AVANZADA DE BUSCAR Y REEMPLAZAR GLOBAL EN TRIGGERS (Ctrl+F / Ctrl+H / F3 / Alt+T) -->
+                <Border Grid.Row="1" x:Name="PanelGlobalFindReplace" Visibility="Collapsed"
+                        Background="{DynamicResource Win10PanelBg}"
+                        BorderBrush="{DynamicResource Win10Border}"
+                        BorderThickness="0,0,0,1"
+                        Padding="8,6">
+                    <StackPanel>
+                        <!-- Fila 1: Buscar + Alcance + Opciones + Navegación -->
+                        <DockPanel Margin="0,0,0,4">
+                            <Button DockPanel.Dock="Right" Content="✕" Width="24" Height="24" Style="{DynamicResource Win10ClassicButton}" ToolTip="Cerrar panel de búsqueda (Esc)" Click="BtnCloseGlobalFind_Click"/>
+                            <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock Text="Buscar:" Width="68" VerticalAlignment="Center" FontWeight="SemiBold" FontSize="11.5"/>
+                                <TextBox x:Name="TxtGlobalFind" Width="220" Height="24" Style="{DynamicResource Win10TextBox}" Margin="0,0,6,0" KeyDown="TxtGlobalFind_KeyDown" TextChanged="TxtGlobalFind_TextChanged"/>
+                                <ComboBox x:Name="CmbGlobalFindScope" Width="136" Height="24" Margin="0,0,6,0" SelectedIndex="0" SelectionChanged="GlobalFindOption_Changed" ToolTip="Alcance de búsqueda (Alt+T para alternar)">
+                                    <ComboBoxItem Content="Todo el mapa"/>
+                                    <ComboBoxItem Content="Categoría actual"/>
+                                    <ComboBoxItem Content="Trigger actual"/>
+                                </ComboBox>
+                                <ToggleButton x:Name="TglFindCase" Content="Aa" Width="28" Height="24" Margin="0,0,2,0" FontWeight="Bold" FontSize="11" ToolTip="Distinguir mayúsculas y minúsculas" Checked="GlobalFindOption_Changed" Unchecked="GlobalFindOption_Changed"/>
+                                <ToggleButton x:Name="TglFindWord" Content="ab" Width="28" Height="24" Margin="0,0,2,0" FontWeight="Bold" FontSize="11" ToolTip="Solo palabra completa" Checked="GlobalFindOption_Changed" Unchecked="GlobalFindOption_Changed"/>
+                                <ToggleButton x:Name="TglFindRegex" Content=".*" Width="28" Height="24" Margin="0,0,6,0" FontWeight="Bold" FontSize="11" ToolTip="Expresión regular (Regex)" Checked="GlobalFindOption_Changed" Unchecked="GlobalFindOption_Changed"/>
+                                <Button Content="◀ Ant." Height="24" Padding="6,0" Margin="0,0,3,0" Style="{DynamicResource Win10ClassicButton}" ToolTip="Coincidencia anterior (Shift+F3)" Click="BtnGlobalFindPrev_Click"/>
+                                <Button Content="Sig. ▶" Height="24" Padding="6,0" Margin="0,0,4,0" Style="{DynamicResource Win10ClassicButton}" ToolTip="Siguiente coincidencia (F3)" Click="BtnGlobalFindNext_Click"/>
+                                <Button Content="Buscar Todo" Height="24" Padding="8,0" Style="{DynamicResource Win10ClassicButton}" Click="BtnGlobalFindAll_Click"/>
+                            </WrapPanel>
+                        </DockPanel>
+
+                        <!-- Fila 2: Reemplazar + Estado -->
+                        <DockPanel>
+                            <TextBlock DockPanel.Dock="Right" x:Name="TxtGlobalFindStatus" Text="" VerticalAlignment="Center" FontSize="11" Foreground="{DynamicResource ThemeAccentText}" Margin="8,0,4,0"/>
+                            <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock Text="Reemplazar:" Width="68" VerticalAlignment="Center" FontSize="11.5"/>
+                                <TextBox x:Name="TxtGlobalReplace" Width="220" Height="24" Style="{DynamicResource Win10TextBox}" Margin="0,0,6,0" KeyDown="TxtGlobalReplace_KeyDown"/>
+                                <Button Content="Reemplazar" Height="24" Padding="8,0" Margin="0,0,4,0" Style="{DynamicResource Win10ClassicButton}" ToolTip="Reemplazar la coincidencia seleccionada (Enter)" Click="BtnGlobalReplaceOne_Click"/>
+                                <Button Content="Reemplazar Todo" Height="24" Padding="8,0" Style="{DynamicResource Win10ClassicButton}" ToolTip="Reemplazar todas las coincidencias en el alcance seleccionado" Click="BtnGlobalReplaceAll_Click"/>
+                            </WrapPanel>
+                        </DockPanel>
+
+                        <!-- Fila 3: Lista interactiva de coincidencias en Triggers -->
+                        <DataGrid x:Name="GridGlobalFindResults"
+                                  Visibility="Collapsed"
+                                  MaxHeight="140"
+                                  Margin="0,6,0,0"
+                                  AutoGenerateColumns="False"
+                                  IsReadOnly="True"
+                                  SelectionMode="Single"
+                                  Background="{DynamicResource Win10WindowBg}"
+                                  Foreground="{DynamicResource Win10Text}"
+                                  BorderBrush="{DynamicResource Win10Border}"
+                                  BorderThickness="1"
+                                  SelectionChanged="GridGlobalFindResults_SelectionChanged"
+                                  MouseDoubleClick="GridGlobalFindResults_MouseDoubleClick"
+                                  PreviewKeyDown="GridGlobalFindResults_PreviewKeyDown">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="Trigger" Binding="{Binding TriggerName}" Width="165" FontWeight="SemiBold"/>
+                                <DataGridTextColumn Header="Categoría" Binding="{Binding CategoryName}" Width="115"/>
+                                <DataGridTextColumn Header="Línea" Binding="{Binding DisplayLine}" Width="70"/>
+                                <DataGridTextColumn Header="Código encontrado (clic o Enter para saltar)" Binding="{Binding LinePreview}" Width="*"/>
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </StackPanel>
+                </Border>
+
                 <!-- VISTA 1: MODO GUI (Eventos, Condiciones, Acciones + Comentario + Vista Previa JASS) -->
-                <Grid Grid.Row="1" x:Name="PanelGuiMode">
+                <Grid Grid.Row="2" x:Name="PanelGuiMode">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="34"/>
                         <RowDefinition Height="1*" MinHeight="85"/>
@@ -506,7 +571,7 @@
                     </Border>
                 </Grid>
                 <!-- VISTA 2: MODO CÓDIGO (Editor IDE JASS / vJASS con IntelliSense, Folding, Leaks y Diagnósticos) -->
-                <Grid Grid.Row="1" x:Name="PanelCodeMode" Visibility="Collapsed">
+                <Grid Grid.Row="2" x:Name="PanelCodeMode" Visibility="Collapsed">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="34"/>
                         <RowDefinition Height="*"/>

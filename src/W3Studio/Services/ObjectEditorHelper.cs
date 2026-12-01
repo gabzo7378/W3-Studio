@@ -61,9 +61,17 @@ public static class ObjectEditorHelper
         _ => ("ubpx", "ubpy")
     };
 
+    private static readonly Dictionary<char, string> LastCreatedRawcodeByPrefix = new();
+
+    public static void RememberCreatedRawcode(string rawcode)
+    {
+        if (!string.IsNullOrEmpty(rawcode) && rawcode.Length == 4)
+            LastCreatedRawcodeByPrefix[rawcode[0]] = rawcode;
+    }
+
     public static string GenerateNextFreeRawcode(char prefix, IEnumerable<string> usedRawcodes)
     {
-        var used = new HashSet<string>(usedRawcodes, StringComparer.OrdinalIgnoreCase);
+        var used = new HashSet<string>(usedRawcodes, StringComparer.Ordinal);
         const string chars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
         for (var i = 0; i < 46656; i++)
         {
@@ -75,6 +83,53 @@ public static class ObjectEditorHelper
                 return cand;
         }
         return $"{prefix}99Z";
+    }
+
+    /// <summary>
+    /// Steps to the next free base-36 rawcode in series after <paramref name="currentOrSeed"/> (e.g. H000 -> H001 -> H002, A009 -> A00A).
+    /// Falls back to session-remembered series for the prefix or GenerateNextFreeRawcode.
+    /// </summary>
+    public static string GenerateNextInSeriesRawcode(
+        string? currentOrSeed,
+        char defaultPrefix,
+        ISet<string> usedRawcodes)
+    {
+        const string chars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        string seed = !string.IsNullOrWhiteSpace(currentOrSeed) && currentOrSeed.Trim().Length == 4
+            ? currentOrSeed.Trim()
+            : (LastCreatedRawcodeByPrefix.TryGetValue(defaultPrefix, out var remembered) ? remembered : $"{defaultPrefix}000");
+
+        char prefix = seed[0];
+        var buf = new[]
+        {
+            char.ToUpperInvariant(seed[1]),
+            char.ToUpperInvariant(seed[2]),
+            char.ToUpperInvariant(seed[3])
+        };
+
+        // If seed isn't base-36 in positions 1..3 (e.g. 'hfoo'), start from <prefix>000
+        if (buf.Any(c => !chars.Contains(c)))
+            return GenerateNextFreeRawcode(prefix, usedRawcodes);
+
+        for (int step = 0; step < 46656; step++)
+        {
+            for (int pos = 2; pos >= 0; pos--)
+            {
+                int idx = chars.IndexOf(buf[pos]);
+                if (idx >= 0 && idx + 1 < chars.Length)
+                {
+                    buf[pos] = chars[idx + 1];
+                    break;
+                }
+                buf[pos] = chars[0];
+            }
+
+            string candidate = $"{prefix}{buf[0]}{buf[1]}{buf[2]}";
+            if (!usedRawcodes.Contains(candidate))
+                return candidate;
+        }
+
+        return GenerateNextFreeRawcode(prefix, usedRawcodes);
     }
 
     public static (bool IsValid, string ErrorMessage) ValidateCustomRawcode(

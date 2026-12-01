@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -11,6 +12,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using Microsoft.Win32;
 using W3Studio.Controls;
 using W3Studio.Models;
@@ -223,6 +225,8 @@ public partial class MainWindow : Window
             _embeddedIconManagerWindow?.SetProject(project);
             _embeddedOptimizerWindow?.SetProject(project);
             _embeddedMapMediaWindow?.SetProject(project, MapViewport.MinimapBitmap);
+            _embeddedSoundEditorWindow?.SetProject(project);
+            _embeddedAiEditorWindow?.SetProject(project);
             if (_standaloneObjectEditorWindow != null && _standaloneObjectEditorWindow.IsLoaded)
             {
                 _standaloneObjectEditorWindow.LoadProject(project);
@@ -242,6 +246,14 @@ public partial class MainWindow : Window
             if (_standaloneMapMediaWindow != null && _standaloneMapMediaWindow.IsLoaded)
             {
                 _standaloneMapMediaWindow.SetProject(project, MapViewport.MinimapBitmap);
+            }
+            if (_standaloneSoundEditorWindow != null && _standaloneSoundEditorWindow.IsLoaded)
+            {
+                _standaloneSoundEditorWindow.SetProject(project);
+            }
+            if (_standaloneAiEditorWindow != null && _standaloneAiEditorWindow.IsLoaded)
+            {
+                _standaloneAiEditorWindow.SetProject(project);
             }
             RefreshImportsGrid();
             RefreshGlobalVariablesGrid();
@@ -314,6 +326,9 @@ public partial class MainWindow : Window
     private IconManagerWindow? _standaloneIconManagerWindow;
     private OptimizerWindow? _standaloneOptimizerWindow;
     private MapMediaManagerWindow? _standaloneMapMediaWindow;
+    private SoundEditorWindow? _standaloneSoundEditorWindow;
+    private AiEditorWindow? _standaloneAiEditorWindow;
+    private CampaignEditorWindow? _standaloneCampaignEditorWindow;
     private Window? _standaloneImportsWindow;
     private Window? _standaloneGlobalSearchWindow;
 
@@ -325,6 +340,12 @@ public partial class MainWindow : Window
     private UIElement? _embeddedOptimizerContent;
     private MapMediaManagerWindow? _embeddedMapMediaWindow;
     private UIElement? _embeddedMapMediaContent;
+    private SoundEditorWindow? _embeddedSoundEditorWindow;
+    private UIElement? _embeddedSoundEditorContent;
+    private AiEditorWindow? _embeddedAiEditorWindow;
+    private UIElement? _embeddedAiEditorContent;
+    private CampaignEditorWindow? _embeddedCampaignEditorWindow;
+    private UIElement? _embeddedCampaignEditorContent;
 
     private object? _importsTabOriginalContent;
     private object? _globalSearchTabOriginalContent;
@@ -392,6 +413,9 @@ public partial class MainWindow : Window
         SafeCloseChildWindow(_standaloneIconManagerWindow, nameof(_standaloneIconManagerWindow));
         SafeCloseChildWindow(_standaloneOptimizerWindow, nameof(_standaloneOptimizerWindow));
         SafeCloseChildWindow(_standaloneMapMediaWindow, nameof(_standaloneMapMediaWindow));
+        SafeCloseChildWindow(_standaloneSoundEditorWindow, nameof(_standaloneSoundEditorWindow));
+        SafeCloseChildWindow(_standaloneAiEditorWindow, nameof(_standaloneAiEditorWindow));
+        SafeCloseChildWindow(_standaloneCampaignEditorWindow, nameof(_standaloneCampaignEditorWindow));
     }
 
     private static void SafeCloseChildWindow(Window? win, string name)
@@ -454,7 +478,7 @@ public partial class MainWindow : Window
                     EmbeddedCloseHandler = ReturnToMapViewport
                 };
                 _embeddedTriggerEditorWindow.RequestOpenObjectEditor += () => OpenOrFocusObjectEditorWindow();
-                _embeddedTriggerEditorWindow.RequestSaveAndCompile += SaveAndCompileMapAsync;
+                _embeddedTriggerEditorWindow.RequestSaveAndCompile += () => SaveAndCompileMapAsync(forceFullCompile: true);
                 _embeddedTriggerEditorContent = DetachWindowContent(_embeddedTriggerEditorWindow);
             }
             else
@@ -475,7 +499,7 @@ public partial class MainWindow : Window
                 Owner = this
             };
             _standaloneTriggerEditorWindow.RequestOpenObjectEditor += () => OpenOrFocusObjectEditorWindow();
-            _standaloneTriggerEditorWindow.RequestSaveAndCompile += SaveAndCompileMapAsync;
+            _standaloneTriggerEditorWindow.RequestSaveAndCompile += () => SaveAndCompileMapAsync(forceFullCompile: true);
             _standaloneTriggerEditorWindow.Closed += (_, _) => _standaloneTriggerEditorWindow = null;
             _standaloneTriggerEditorWindow.Show();
         }
@@ -592,6 +616,157 @@ public partial class MainWindow : Window
     private void BtnOpenOptimizer_Click(object sender, RoutedEventArgs e)
     {
         OpenOrFocusOptimizerWindow();
+    }
+
+    private void BtnOpenSoundEditor_Click(object sender, RoutedEventArgs e)
+    {
+        OpenOrFocusSoundEditorWindow();
+    }
+
+    private void BtnOpenAiEditor_Click(object sender, RoutedEventArgs e)
+    {
+        OpenOrFocusAiEditorWindow();
+    }
+
+    private void BtnOpenCampaignEditor_Click(object sender, RoutedEventArgs e)
+    {
+        OpenOrFocusCampaignEditorWindow();
+    }
+
+    public void OpenOrFocusSoundEditorWindow()
+    {
+        Action onSoundsChanged = () =>
+        {
+            RefreshImportsGrid();
+            UpdateTestButtonState();
+        };
+
+        if (!_settings.OpenModulesInSeparateWindows)
+        {
+            if (_embeddedSoundEditorWindow == null || _embeddedSoundEditorContent == null)
+            {
+                _embeddedSoundEditorWindow = new SoundEditorWindow(_settings, _currentProject)
+                {
+                    EmbeddedCloseHandler = ReturnToMapViewport
+                };
+                _embeddedSoundEditorWindow.SoundsUpdated += onSoundsChanged;
+                _embeddedSoundEditorContent = DetachWindowContent(_embeddedSoundEditorWindow);
+            }
+            else
+            {
+                _embeddedSoundEditorWindow.SetProject(_currentProject);
+            }
+            ShowEmbeddedModuleControl(_embeddedSoundEditorContent);
+            return;
+        }
+
+        if (_standaloneSoundEditorWindow == null || !_standaloneSoundEditorWindow.IsLoaded)
+        {
+            _standaloneSoundEditorWindow = new SoundEditorWindow(_settings, _currentProject) { Owner = this };
+            _standaloneSoundEditorWindow.SoundsUpdated += onSoundsChanged;
+            _standaloneSoundEditorWindow.Closed += (_, _) => _standaloneSoundEditorWindow = null;
+            _standaloneSoundEditorWindow.Show();
+        }
+        else
+        {
+            if (_standaloneSoundEditorWindow.WindowState == WindowState.Minimized)
+                _standaloneSoundEditorWindow.WindowState = WindowState.Normal;
+            _standaloneSoundEditorWindow.SetProject(_currentProject);
+            _standaloneSoundEditorWindow.Activate();
+            _standaloneSoundEditorWindow.Focus();
+        }
+    }
+
+    public void OpenOrFocusAiEditorWindow()
+    {
+        Action onAiChanged = () =>
+        {
+            RefreshImportsGrid();
+            UpdateTestButtonState();
+        };
+
+        if (!_settings.OpenModulesInSeparateWindows)
+        {
+            if (_embeddedAiEditorWindow == null || _embeddedAiEditorContent == null)
+            {
+                _embeddedAiEditorWindow = new AiEditorWindow(_currentProject, _baseDataService)
+                {
+                    EmbeddedCloseHandler = ReturnToMapViewport
+                };
+                _embeddedAiEditorWindow.AiProjectUpdated += onAiChanged;
+                _embeddedAiEditorContent = DetachWindowContent(_embeddedAiEditorWindow);
+            }
+            else
+            {
+                _embeddedAiEditorWindow.SetProject(_currentProject);
+            }
+            ShowEmbeddedModuleControl(_embeddedAiEditorContent);
+            return;
+        }
+
+        if (_standaloneAiEditorWindow == null || !_standaloneAiEditorWindow.IsLoaded)
+        {
+            _standaloneAiEditorWindow = new AiEditorWindow(_currentProject, _baseDataService) { Owner = this };
+            _standaloneAiEditorWindow.AiProjectUpdated += onAiChanged;
+            _standaloneAiEditorWindow.Closed += (_, _) => _standaloneAiEditorWindow = null;
+            _standaloneAiEditorWindow.Show();
+        }
+        else
+        {
+            if (_standaloneAiEditorWindow.WindowState == WindowState.Minimized)
+                _standaloneAiEditorWindow.WindowState = WindowState.Normal;
+            _standaloneAiEditorWindow.SetProject(_currentProject);
+            _standaloneAiEditorWindow.Activate();
+            _standaloneAiEditorWindow.Focus();
+        }
+    }
+
+    public void OpenOrFocusCampaignEditorWindow()
+    {
+        Func<string, Task> openMapCallback = async mapPath =>
+        {
+            if (!await PromptSaveIfModifiedAsync("antes de abrir el mapa de campaña"))
+                return;
+            await LoadMapFileAsync(mapPath);
+        };
+
+        Func<Task<string?>> saveActiveCallback = async () =>
+        {
+            if (_currentProject == null) return null;
+            bool ok = await SaveAndCompileMapAsync(forceFullCompile: true);
+            return ok ? _currentProject.FilePath : null;
+        };
+
+        if (!_settings.OpenModulesInSeparateWindows)
+        {
+            if (_embeddedCampaignEditorWindow == null || _embeddedCampaignEditorContent == null)
+            {
+                _embeddedCampaignEditorWindow = new CampaignEditorWindow(_settings, openMapCallback, saveActiveCallback)
+                {
+                    EmbeddedCloseHandler = ReturnToMapViewport
+                };
+                _embeddedCampaignEditorContent = DetachWindowContent(_embeddedCampaignEditorWindow);
+            }
+            ShowEmbeddedModuleControl(_embeddedCampaignEditorContent);
+            return;
+        }
+
+        if (_standaloneCampaignEditorWindow == null || !_standaloneCampaignEditorWindow.IsLoaded)
+        {
+            _standaloneCampaignEditorWindow = new CampaignEditorWindow(_settings, openMapCallback, saveActiveCallback)
+            {
+                Owner = this
+            };
+            _standaloneCampaignEditorWindow.Closed += (_, _) => _standaloneCampaignEditorWindow = null;
+            _standaloneCampaignEditorWindow.Show();
+        }
+        else
+        {
+            if (_standaloneCampaignEditorWindow.WindowState == WindowState.Minimized)
+                _standaloneCampaignEditorWindow.WindowState = WindowState.Normal;
+            _standaloneCampaignEditorWindow.Activate();
+            _standaloneCampaignEditorWindow.Focus();
+        }
     }
 
     private void BtnOpenMapMedia_Click(object sender, RoutedEventArgs e)
@@ -793,9 +968,51 @@ public partial class MainWindow : Window
 
     // ==================== MAP VIEWPORT, MINIMAP & FLOATING TOOL PALETTE ====================
 
+    private float _lastCursorWx;
+    private float _lastCursorWy;
+    private float _lastCursorWz;
+    private bool _hasLastCursorPos;
+
     private void MapViewport_CursorMovedOnMap(float wx, float wy, float wz, int cliff)
     {
+        _lastCursorWx = wx;
+        _lastCursorWy = wy;
+        _lastCursorWz = wz;
+        _hasLastCursorPos = true;
         TxtStatusCoords.Text = $"Point: ({wx:F0}, {wy:F0}, {wz:F0})  |  Cliff: {cliff}";
+    }
+
+    private void Map3DViewport_CursorMoved(float wx, float wy, float wz)
+    {
+        _lastCursorWx = wx;
+        _lastCursorWy = wy;
+        _lastCursorWz = wz;
+        _hasLastCursorPos = true;
+        TxtStatusCoords.Text = $"Point: ({wx:F0}, {wy:F0}, {wz:F0})";
+    }
+
+    private void CopyCoordinatesToClipboard(float wx, float wy, float wz, bool includeZ)
+    {
+        _lastCursorWx = wx;
+        _lastCursorWy = wy;
+        _lastCursorWz = wz;
+        _hasLastCursorPos = true;
+
+        var text = includeZ
+            ? string.Format(CultureInfo.InvariantCulture, "{0:F1}, {1:F1}, {2:F1}", wx, wy, wz)
+            : string.Format(CultureInfo.InvariantCulture, "{0:F1}, {1:F1}", wx, wy);
+
+        try
+        {
+            Clipboard.SetText(text);
+            TxtStatusBarLeft.Text = includeZ
+                ? $"📋 Coordenadas (X, Y, Z) copiadas: {text}"
+                : $"📋 Coordenadas (X, Y) copiadas: {text}  (mantén Alt para incluir altura Z)";
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("MainWindow.CopyCoords", "Clipboard copy failed.", ex);
+        }
     }
 
     private void MapViewport_SelectionChanged(object? entity)
@@ -1311,8 +1528,13 @@ public partial class MainWindow : Window
     {
         if (sender is not ToggleButton clicked || clicked.Tag is not string tag) return;
 
-        ToggleButton?[] allHeightBtns = { BtnHeightRaise, BtnHeightLower, BtnHeightPlateau, BtnHeightNoise, BtnHeightSmooth };
+        ToggleButton?[] allHeightBtns =
+        {
+            BtnHeightRaise, BtnHeightLower, BtnHeightPlateau, BtnHeightNoise, BtnHeightSmooth,
+            BtnHeightSlope, BtnHeightExact, BtnHeightTerrace, BtnHeightErosion
+        };
         bool isCheckedNow = clicked.IsChecked == true;
+        _terrainStroke.HasSlopeOrigin = false;
 
         _suppressTerrainUiEvents = true;
         foreach (var btn in allHeightBtns)
@@ -1453,9 +1675,15 @@ public partial class MainWindow : Window
         ApplyBrushSizeValue(size);
     }
 
+    private void ChkTerrainNoLimits_Changed(object sender, RoutedEventArgs e)
+    {
+        _terrainBrush.NoLimitsMode = ChkTerrainNoLimits?.IsChecked == true;
+        SyncTerrainBrushToViewport();
+    }
+
     private void ApplyBrushSizeValue(int size)
     {
-        size = Math.Clamp(size, 1, 16);
+        size = Math.Clamp(size, 1, 32);
         _terrainBrush.BrushSize = size;
         if (TxtBrushSizeLabel != null)
             TxtBrushSizeLabel.Text = $"Size: {size}";
@@ -1561,12 +1789,14 @@ public partial class MainWindow : Window
         {
             BtnCliffDec, BtnCliffSame, BtnCliffInc, BtnCliffWater, BtnCliffRamp,
             BtnHeightRaise, BtnHeightLower, BtnHeightPlateau, BtnHeightNoise, BtnHeightSmooth,
+            BtnHeightSlope, BtnHeightExact, BtnHeightTerrace, BtnHeightErosion,
             BtnBoundaryAdd, BtnBoundaryRemove,
             BtnPathWalk, BtnPathBuild, BtnPathFly, BtnPathWalkBuild, BtnPathAll, BtnPathErase
         })
         {
             if (b != null) b.IsChecked = false;
         }
+        _terrainStroke.HasSlopeOrigin = false;
         _terrainBrush.CliffTool = TerrainCliffTool.None;
         _terrainBrush.HeightTool = TerrainHeightTool.None;
         _terrainBrush.BoundaryTool = TerrainBoundaryTool.None;
@@ -1578,6 +1808,51 @@ public partial class MainWindow : Window
     private async void Map3DViewport_TerrainBrushDabReceived(float wx, float wy, bool isStrokeStart)
     {
         if (_currentProject?.Terrain?.RawW3eBytes == null) return;
+
+        _terrainBrush.NoLimitsMode = ChkTerrainNoLimits?.IsChecked == true;
+        if (TxtTargetExactZ != null && float.TryParse(TxtTargetExactZ.Text.Replace(',', '.'), CultureInfo.InvariantCulture, out float exactZ))
+            _terrainBrush.TargetExactZ = exactZ;
+        if (TxtTerraceStepZ != null && float.TryParse(TxtTerraceStepZ.Text.Replace(',', '.'), CultureInfo.InvariantCulture, out float stepZ))
+            _terrainBrush.TerraceStepZ = Math.Clamp(stepZ, 16f, 512f);
+
+        // 2-Point Linear Slope Tool (1st click pins Origin A, 2nd click carves smooth ramp A -> B)
+        if (_terrainBrush.ApplyHeight && _terrainBrush.HeightTool == TerrainHeightTool.Slope)
+        {
+            if (!isStrokeStart) return;
+            float sampledZ = TerrainBrushService.InspectCorner(_currentProject, wx, wy)?.WorldZ ?? SampleTerrainHeightAt(wx, wy);
+            if (!_terrainStroke.HasSlopeOrigin)
+            {
+                _terrainStroke.HasSlopeOrigin = true;
+                _terrainStroke.SlopeOriginX = wx;
+                _terrainStroke.SlopeOriginY = wy;
+                _terrainStroke.SlopeOriginZ = sampledZ;
+                TxtStatusBarLeft.Text = $"📐 Rampa A→B: Punto A fijado en ({wx:F0}, {wy:F0}, Z={sampledZ:F0}). Haz clic en el destino B para trazar la pendiente.";
+                return;
+            }
+
+            CommitTerrainStrokeUndo();
+            _terrainStrokeSnapshot = (byte[])_currentProject.Terrain.RawW3eBytes.Clone();
+            var slopeDab = TerrainBrushService.ApplySlopeBetweenPoints(
+                _currentProject,
+                _terrainStroke.SlopeOriginX,
+                _terrainStroke.SlopeOriginY,
+                _terrainStroke.SlopeOriginZ,
+                wx,
+                wy,
+                sampledZ,
+                _terrainBrush);
+            _terrainStroke.HasSlopeOrigin = false;
+
+            if (slopeDab.Modified)
+            {
+                MapViewport.MarkViewportDirty();
+                UpdateTestButtonState();
+                await Map3DViewport.PatchW3eCornersAsync(slopeDab);
+                CommitTerrainStrokeUndo();
+                TxtStatusBarLeft.Text = $"✔ Pendiente suave esculpida hasta ({wx:F0}, {wy:F0}, Z={sampledZ:F0}).";
+            }
+            return;
+        }
 
         bool hasTerrainTool =
             _terrainBrush.ApplyTexture ||
@@ -1737,6 +2012,8 @@ public partial class MainWindow : Window
         string tileCode = info.TextureIndex < _currentProject.Terrain.GroundTiles.Count
             ? _currentProject.Terrain.GroundTiles[info.TextureIndex]
             : "?";
+        if (TxtTargetExactZ != null)
+            TxtTargetExactZ.Text = info.WorldZ.ToString("0.#", CultureInfo.InvariantCulture);
         TxtStatusBarLeft.Text = $"Cuentagotas: [{tileCode}] {TerrainBrushService.GetTilesetDisplayName(tileCode)} | Z={info.WorldZ:F0} | Nivel={info.CliffLayer}" +
                                 (info.HasBlight ? " | Con Plaga" : "");
     }
@@ -2179,6 +2456,22 @@ endlibrary
 
     // ==================== GESTOR DE IMPORTACIONES (F12) ====================
 
+    private static readonly HashSet<string> StandardWc3MpqRoots = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "ReplaceableTextures", "Units", "Textures", "Doodads", "UI", "Sound",
+        "Abilities", "Buildings", "Objects", "Scripts", "Fonts", "TerrainArt",
+        "Splats", "Environment", "SharedModels", "war3mapImported"
+    };
+
+    private bool _syncingImportSelection;
+
+    private List<W3ImportedFile> GetSelectedImportedFiles()
+    {
+        if (RbImportViewTiles?.IsChecked == true && LstImportTiles != null)
+            return LstImportTiles.SelectedItems.OfType<W3ImportedFile>().ToList();
+        return GridImports?.SelectedItems.OfType<W3ImportedFile>().ToList() ?? new List<W3ImportedFile>();
+    }
+
     private void RefreshImportsGrid()
     {
         if (_currentProject == null)
@@ -2190,14 +2483,258 @@ endlibrary
             list = list.Where(i => !i.IsInternalSystemFile);
         }
 
-        var filter = TxtImportFilter.Text.Trim();
+        if (CmbImportCategory?.SelectedItem is ComboBoxItem { Tag: string catTag } && catTag != "all")
+        {
+            list = list.Where(i => string.Equals(i.CategoryKey, catTag, StringComparison.OrdinalIgnoreCase));
+        }
+
+        var filter = TxtImportFilter?.Text.Trim() ?? string.Empty;
         if (!string.IsNullOrEmpty(filter))
         {
             list = list.Where(i =>
                 i.MpqPath.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
                 i.FileCategory.Contains(filter, StringComparison.OrdinalIgnoreCase));
         }
-        GridImports.ItemsSource = list.ToList();
+
+        var visible = list.ToList();
+        GridImports.ItemsSource = visible;
+        if (LstImportTiles != null)
+            LstImportTiles.ItemsSource = visible;
+
+        if (RbImportViewTiles?.IsChecked == true)
+            PopulateVisibleImportThumbnails(visible);
+
+        UpdateImportsSummary(visible);
+        UpdateImportInspectorPreview(GetSelectedImportedFiles().FirstOrDefault());
+    }
+
+    private void PopulateVisibleImportThumbnails(IEnumerable<W3ImportedFile> items)
+    {
+        if (_currentProject == null)
+            return;
+
+        foreach (var item in items)
+        {
+            if (item.HasThumbnail || !item.IsImagePreviewable)
+                continue;
+
+            var bmp = TryDecodeImportedImage(item, out _, out _);
+            if (bmp != null)
+                item.Thumbnail = bmp;
+        }
+    }
+
+    private BitmapSource? TryDecodeImportedImage(W3ImportedFile item, out int width, out int height)
+    {
+        width = 0;
+        height = 0;
+        if (_currentProject == null)
+            return null;
+
+        try
+        {
+            if (_blpIconService.TryGetTexturePixels(item.MpqPath, _currentProject, out var px, out width, out height) && width > 0 && height > 0)
+            {
+                return IconProcessorService.PixelsToBitmapSource(px, width, height);
+            }
+
+            if (item.Data != null && item.Data.Length > 0)
+            {
+                var ext = Path.GetExtension(item.MpqPath).ToLowerInvariant();
+                if (ext is ".png" or ".jpg" or ".jpeg" or ".bmp")
+                {
+                    using var ms = new MemoryStream(item.Data);
+                    var bi = new BitmapImage();
+                    bi.BeginInit();
+                    bi.CacheOption = BitmapCacheOption.OnLoad;
+                    bi.StreamSource = ms;
+                    bi.EndInit();
+                    bi.Freeze();
+                    width = bi.PixelWidth;
+                    height = bi.PixelHeight;
+                    return bi;
+                }
+            }
+        }
+        catch
+        {
+            // Ignore unreadable textures
+        }
+
+        return null;
+    }
+
+    private void UpdateImportsSummary(IReadOnlyCollection<W3ImportedFile>? visibleOverride = null)
+    {
+        if (TxtImportsSummary == null)
+            return;
+
+        var visible = visibleOverride ?? (GridImports.ItemsSource as IReadOnlyCollection<W3ImportedFile>) ?? Array.Empty<W3ImportedFile>();
+        long totalBytes = visible.Sum(f => f.SizeBytes);
+        string totalSizeStr = totalBytes < 1024
+            ? $"{totalBytes} B"
+            : totalBytes < 1024 * 1024
+                ? $"{totalBytes / 1024.0:F1} KB"
+                : $"{totalBytes / (1024.0 * 1024.0):F2} MB";
+
+        int selectedCount = GetSelectedImportedFiles().Count;
+        TxtImportsSummary.Text = selectedCount > 0
+            ? $"{visible.Count:N0} archivo(s) visibles • {totalSizeStr} total • {selectedCount} seleccionado(s)"
+            : $"{visible.Count:N0} archivo(s) visibles • {totalSizeStr} total";
+    }
+
+    private void UpdateImportInspectorPreview(W3ImportedFile? item)
+    {
+        if (ImgImportPreview == null || TxtImportPreviewMeta == null || TxtImportEditPath == null)
+            return;
+
+        if (item == null)
+        {
+            ImgImportPreview.Source = null;
+            TxtImportPreviewPlaceholder.Text = "Sin selección";
+            TxtImportPreviewPlaceholder.Visibility = Visibility.Visible;
+            TxtImportPreviewMeta.Text = "Selecciona un archivo para previsualizar.";
+            TxtImportEditPath.Text = string.Empty;
+            TxtImportInspectorDetails.Text = string.Empty;
+            return;
+        }
+
+        TxtImportEditPath.Text = item.MpqPath;
+        TxtImportInspectorDetails.Text = $"Tipo: {item.FileCategory}\nTamaño: {item.SizeFormatted}\nEstado: {item.Status}";
+
+        if (item.IsImagePreviewable)
+        {
+            var bmp = TryDecodeImportedImage(item, out int w, out int h);
+            if (bmp != null)
+            {
+                if (!item.HasThumbnail)
+                    item.Thumbnail = bmp;
+                ImgImportPreview.Source = bmp;
+                TxtImportPreviewPlaceholder.Visibility = Visibility.Collapsed;
+                TxtImportPreviewMeta.Text = $"{item.TypeBadge} • {w} × {h} px • {item.SizeFormatted}";
+                return;
+            }
+        }
+
+        ImgImportPreview.Source = null;
+        TxtImportPreviewPlaceholder.Text = item.TypeBadge;
+        TxtImportPreviewPlaceholder.Visibility = Visibility.Visible;
+        TxtImportPreviewMeta.Text = $"{item.FileNameOnly} ({item.SizeFormatted})";
+    }
+
+    private void CmbImportCategory_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (IsLoaded)
+            RefreshImportsGrid();
+    }
+
+    private void ImportViewMode_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded || GridImports == null || LstImportTiles == null)
+            return;
+
+        bool tiles = RbImportViewTiles?.IsChecked == true;
+        GridImports.Visibility = tiles ? Visibility.Collapsed : Visibility.Visible;
+        LstImportTiles.Visibility = tiles ? Visibility.Visible : Visibility.Collapsed;
+
+        if (tiles && LstImportTiles.ItemsSource is IEnumerable<W3ImportedFile> items)
+            PopulateVisibleImportThumbnails(items);
+
+        UpdateImportsSummary();
+    }
+
+    private void GridImports_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_syncingImportSelection) return;
+        _syncingImportSelection = true;
+        try
+        {
+            UpdateImportInspectorPreview(GridImports.SelectedItem as W3ImportedFile);
+            UpdateImportsSummary();
+        }
+        finally
+        {
+            _syncingImportSelection = false;
+        }
+    }
+
+    private void LstImportTiles_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_syncingImportSelection) return;
+        _syncingImportSelection = true;
+        try
+        {
+            UpdateImportInspectorPreview(LstImportTiles.SelectedItem as W3ImportedFile);
+            UpdateImportsSummary();
+        }
+        finally
+        {
+            _syncingImportSelection = false;
+        }
+    }
+
+    private void ImportsView_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Delete && !IsTextInputFocused())
+        {
+            BtnDeleteImportedFile_Click(sender, e);
+            e.Handled = true;
+        }
+    }
+
+    private void TxtImportEditPath_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            BtnApplyImportPath_Click(sender, e);
+            e.Handled = true;
+        }
+    }
+
+    private void BtnApplyImportPath_Click(object sender, RoutedEventArgs e)
+    {
+        var item = GetSelectedImportedFiles().FirstOrDefault();
+        if (item == null) return;
+        var newPath = TxtImportEditPath.Text.Trim().Replace('/', '\\');
+        if (string.IsNullOrWhiteSpace(newPath)) return;
+
+        if (item.IsInternalSystemFile)
+        {
+            MessageBox.Show(this, "No se recomienda renombrar archivos internos esenciales del sistema de Warcraft III.", "Archivo Protegido", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        item.MpqPath = newPath;
+        item.IsPendingWrite = true;
+        item.Status = "Ruta actualizada (Pendiente guardar)";
+        UpdateImportInspectorPreview(item);
+        UpdateTestButtonState();
+    }
+
+    private void BtnStripImportedPrefix_Click(object sender, RoutedEventArgs e)
+    {
+        var selected = GetSelectedImportedFiles().Where(f => !f.IsInternalSystemFile).ToList();
+        if (selected.Count == 0) return;
+
+        int updated = 0;
+        foreach (var item in selected)
+        {
+            const string prefix = @"war3mapImported\";
+            if (item.MpqPath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                item.MpqPath = item.MpqPath.Substring(prefix.Length);
+                item.IsPendingWrite = true;
+                item.Status = "Ruta actualizada (Pendiente guardar)";
+                updated++;
+            }
+        }
+
+        if (updated > 0)
+        {
+            UpdateImportInspectorPreview(selected.FirstOrDefault());
+            UpdateTestButtonState();
+            TxtStatusBarLeft.Text = $"Se quitó el prefijo 'war3mapImported\\' en {updated} archivo(s).";
+        }
     }
 
     private void TxtImportFilter_TextChanged(object sender, TextChangedEventArgs e) => RefreshImportsGrid();
@@ -2213,9 +2750,9 @@ endlibrary
         if (_currentProject == null || !e.Data.GetDataPresent(DataFormats.FileDrop))
             return;
 
-        if (e.Data.GetData(DataFormats.FileDrop) is string[] files)
+        if (e.Data.GetData(DataFormats.FileDrop) is string[] entries)
         {
-            ImportExternalFiles(files);
+            ImportExternalFiles(entries);
         }
     }
 
@@ -2240,68 +2777,150 @@ endlibrary
         }
     }
 
+    private void BtnImportFolder_Click(object sender, RoutedEventArgs e)
+    {
+        if (_currentProject == null)
+        {
+            MessageBox.Show(this, "Abre primero un mapa (.w3x / .w3m).", "Importaciones", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        var dlg = new OpenFolderDialog
+        {
+            Title = "Selecciona una carpeta para importar con todas sus subcarpetas"
+        };
+
+        if (dlg.ShowDialog(this) == true && Directory.Exists(dlg.FolderName))
+        {
+            ImportExternalFiles(new[] { dlg.FolderName });
+        }
+    }
+
     private void ImportExternalFiles(IEnumerable<string> paths)
     {
         if (_currentProject == null)
             return;
 
         var added = 0;
-        foreach (var path in paths)
+        foreach (var entryPath in paths)
         {
-            if (!File.Exists(path))
-                continue;
-
-            var bytes = File.ReadAllBytes(path);
-            var fileName = Path.GetFileName(path);
-            var ext = Path.GetExtension(path).ToLowerInvariant();
-            var defaultMpqPath = ext is ".blp" or ".tga" && fileName.StartsWith("BTN", StringComparison.OrdinalIgnoreCase)
-                ? @"ReplaceableTextures\CommandButtons\" + fileName
-                : ext is ".blp" or ".tga" && fileName.StartsWith("DISBTN", StringComparison.OrdinalIgnoreCase)
-                    ? @"ReplaceableTextures\CommandButtonsDisabled\" + fileName
-                    : @"war3mapImported\" + fileName;
-
-            var existing = _currentProject.Imports.FirstOrDefault(i => i.MpqPath.Equals(defaultMpqPath, StringComparison.OrdinalIgnoreCase));
-            if (existing != null)
+            if (Directory.Exists(entryPath))
             {
-                existing.Data = bytes;
-                existing.SizeBytes = bytes.Length;
-                existing.IsPendingWrite = true;
-                existing.IsDeleted = false;
-                existing.Status = "Reemplazado (Pendiente guardar)";
-            }
-            else
-            {
-                _currentProject.Imports.Add(new W3ImportedFile
+                var rootFolderName = Path.GetFileName(entryPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+                bool isStandardRoot = StandardWc3MpqRoots.Contains(rootFolderName);
+
+                foreach (var filePath in Directory.EnumerateFiles(entryPath, "*", SearchOption.AllDirectories))
                 {
-                    MpqPath = defaultMpqPath,
-                    SizeBytes = bytes.Length,
-                    Data = bytes,
-                    IsPendingWrite = true,
-                    Status = "Nuevo (Pendiente guardar)"
-                });
+                    var relPath = Path.GetRelativePath(entryPath, filePath).Replace('/', '\\');
+                    string mpqPath;
+                    if (isStandardRoot)
+                    {
+                        mpqPath = Path.Combine(rootFolderName, relPath).Replace('/', '\\');
+                    }
+                    else
+                    {
+                        var firstSeg = relPath.Split('\\')[0];
+                        mpqPath = StandardWc3MpqRoots.Contains(firstSeg)
+                            ? relPath
+                            : Path.Combine("war3mapImported", rootFolderName, relPath).Replace('/', '\\');
+                    }
+
+                    UpsertImportedAsset(filePath, mpqPath);
+                    added++;
+                }
             }
-            added++;
+            else if (File.Exists(entryPath))
+            {
+                var fileName = Path.GetFileName(entryPath);
+                var ext = Path.GetExtension(entryPath).ToLowerInvariant();
+                var defaultMpqPath = ext is ".blp" or ".tga" && fileName.StartsWith("BTN", StringComparison.OrdinalIgnoreCase)
+                    ? @"ReplaceableTextures\CommandButtons\" + fileName
+                    : ext is ".blp" or ".tga" && fileName.StartsWith("DISBTN", StringComparison.OrdinalIgnoreCase)
+                        ? @"ReplaceableTextures\CommandButtonsDisabled\" + fileName
+                        : @"war3mapImported\" + fileName;
+
+                UpsertImportedAsset(entryPath, defaultMpqPath);
+                added++;
+            }
         }
 
         RefreshImportsGrid();
+        UpdateTestButtonState();
         TxtStatusBarLeft.Text = $"Se importaron {added} archivo(s). Presiona Ctrl+S para guardar en el MPQ.";
+    }
+
+    private void UpsertImportedAsset(string diskPath, string mpqPath)
+    {
+        if (_currentProject == null)
+            return;
+
+        var bytes = File.ReadAllBytes(diskPath);
+        var existing = _currentProject.Imports.FirstOrDefault(i => i.MpqPath.Equals(mpqPath, StringComparison.OrdinalIgnoreCase));
+        if (existing != null)
+        {
+            existing.Data = bytes;
+            existing.SizeBytes = bytes.Length;
+            existing.IsPendingWrite = true;
+            existing.IsDeleted = false;
+            existing.Thumbnail = null;
+            existing.Status = "Reemplazado (Pendiente guardar)";
+        }
+        else
+        {
+            _currentProject.Imports.Add(new W3ImportedFile
+            {
+                MpqPath = mpqPath,
+                SizeBytes = bytes.Length,
+                Data = bytes,
+                IsPendingWrite = true,
+                Status = "Nuevo (Pendiente guardar)"
+            });
+        }
+        _blpIconService.InvalidateIcon(mpqPath);
     }
 
     private void BtnExportSelectedFile_Click(object sender, RoutedEventArgs e)
     {
-        if (GridImports.SelectedItem is not W3ImportedFile item || item.Data == null)
+        var selected = GetSelectedImportedFiles().Where(f => f.Data != null).ToList();
+        if (selected.Count == 0)
             return;
 
-        var dlg = new SaveFileDialog
+        if (selected.Count == 1)
         {
-            FileName = Path.GetFileName(item.MpqPath),
-            Filter = "Todos los archivos (*.*)|*.*"
+            var item = selected[0];
+            var dlg = new SaveFileDialog
+            {
+                FileName = Path.GetFileName(item.MpqPath),
+                Filter = "Todos los archivos (*.*)|*.*"
+            };
+
+            if (dlg.ShowDialog(this) == true)
+            {
+                File.WriteAllBytes(dlg.FileName, item.Data!);
+                TxtStatusBarLeft.Text = $"Archivo extraído a: {dlg.FileName}";
+            }
+            return;
+        }
+
+        var folderDlg = new OpenFolderDialog
+        {
+            Title = $"Selecciona carpeta destino para exportar {selected.Count} archivo(s)"
         };
 
-        if (dlg.ShowDialog(this) == true)
+        if (folderDlg.ShowDialog(this) == true && !string.IsNullOrWhiteSpace(folderDlg.FolderName))
         {
-            File.WriteAllBytes(dlg.FileName, item.Data);
-            TxtStatusBarLeft.Text = $"Archivo extraído a: {dlg.FileName}";
+            int count = 0;
+            foreach (var imp in selected)
+            {
+                var safeRelPath = imp.MpqPath.Replace('/', Path.DirectorySeparatorChar);
+                var fullDest = Path.Combine(folderDlg.FolderName, safeRelPath);
+                var dir = Path.GetDirectoryName(fullDest);
+                if (!string.IsNullOrEmpty(dir))
+                    Directory.CreateDirectory(dir);
+                File.WriteAllBytes(fullDest, imp.Data!);
+                count++;
+            }
+            TxtStatusBarLeft.Text = $"Se exportaron {count} archivo(s) seleccionados en: {folderDlg.FolderName}";
         }
     }
 
@@ -2332,24 +2951,41 @@ endlibrary
 
     private void BtnDeleteImportedFile_Click(object sender, RoutedEventArgs e)
     {
-        if (GridImports.SelectedItem is not W3ImportedFile item)
+        var selected = GetSelectedImportedFiles();
+        if (selected.Count == 0)
             return;
 
-        if (item.IsInternalSystemFile)
+        int deleted = 0;
+        int protectedSkipped = 0;
+        foreach (var item in selected)
+        {
+            if (item.IsInternalSystemFile)
+            {
+                protectedSkipped++;
+                continue;
+            }
+            item.IsDeleted = true;
+            deleted++;
+        }
+
+        if (deleted == 0 && protectedSkipped > 0)
         {
             MessageBox.Show(
                 this,
                 LocalizationService.L(
-                    $"El archivo '{item.MpqPath}' es un archivo interno esencial del sistema de Warcraft III y está protegido contra eliminación para evitar corromper el mapa.",
-                    $"The file '{item.MpqPath}' is an essential internal Warcraft III system file and is protected from deletion to prevent map corruption."),
+                    "Los archivos internos esenciales del sistema de Warcraft III están protegidos contra eliminación para evitar corromper el mapa.",
+                    "Essential internal Warcraft III system files are protected from deletion to prevent map corruption."),
                 LocalizationService.L("Archivo del Sistema Protegido", "Protected System File"),
                 MessageBoxButton.OK,
                 MessageBoxImage.Warning);
             return;
         }
 
-        item.IsDeleted = true;
         RefreshImportsGrid();
+        UpdateTestButtonState();
+        TxtStatusBarLeft.Text = protectedSkipped > 0
+            ? $"Se eliminaron {deleted} archivo(s) ({protectedSkipped} archivo(s) de sistema protegidos omitidos)."
+            : $"Se eliminaron {deleted} archivo(s) importado(s).";
     }
 
     // ==================== VARIABLES GLOBALES Y BÚSQUEDA GLOBAL ====================
@@ -2573,6 +3209,15 @@ endlibrary
             SafeCloseChildWindow(_standaloneMapMediaWindow, nameof(_standaloneMapMediaWindow));
             _standaloneMapMediaWindow = null;
 
+            SafeCloseChildWindow(_standaloneSoundEditorWindow, nameof(_standaloneSoundEditorWindow));
+            _standaloneSoundEditorWindow = null;
+
+            SafeCloseChildWindow(_standaloneAiEditorWindow, nameof(_standaloneAiEditorWindow));
+            _standaloneAiEditorWindow = null;
+
+            SafeCloseChildWindow(_standaloneCampaignEditorWindow, nameof(_standaloneCampaignEditorWindow));
+            _standaloneCampaignEditorWindow = null;
+
             SafeCloseChildWindow(_standaloneImportsWindow, nameof(_standaloneImportsWindow));
             _standaloneImportsWindow = null;
 
@@ -2641,10 +3286,20 @@ endlibrary
             {
                 _standaloneMapMediaWindow.SetProject(null, null);
             }
+            if (_standaloneSoundEditorWindow != null && _standaloneSoundEditorWindow.IsLoaded)
+            {
+                _standaloneSoundEditorWindow.SetProject(null);
+            }
+            if (_standaloneAiEditorWindow != null && _standaloneAiEditorWindow.IsLoaded)
+            {
+                _standaloneAiEditorWindow.SetProject(null);
+            }
             _embeddedTriggerEditorWindow?.LoadProject(null);
             _embeddedIconManagerWindow?.SetProject(null);
             _embeddedOptimizerWindow?.SetProject(null);
             _embeddedMapMediaWindow?.SetProject(null, null);
+            _embeddedSoundEditorWindow?.SetProject(null);
+            _embeddedAiEditorWindow?.SetProject(null);
 
             _terrainStrokeSnapshot = null;
             _undoService.Clear();
@@ -2745,7 +3400,9 @@ endlibrary
         }
     }
 
-    public async Task<bool> SaveAndCompileMapAsync()
+    public Task<bool> SaveAndCompileMapAsync() => SaveAndCompileMapAsync(forceFullCompile: false);
+
+    public async Task<bool> SaveAndCompileMapAsync(bool forceFullCompile)
     {
         CommitTerrainStrokeUndo();
         if (_currentProject == null)
@@ -2754,157 +3411,194 @@ endlibrary
             return false;
         }
 
+        // Smart Fast Save: si el usuario solo editó terreno, objetos, imports o constantes (sin tocar triggers ni
+        // entidades/regiones/cámaras/escenario que modifican war3map.j) y el MPQ ya tiene script válido, omitimos
+        // JassHelper/PJass para guardar al instante sin sobreescribir el script compilado.
+        bool hasScriptRelatedEdits =
+            _currentProject.HasTriggerStructureEdits ||
+            _currentProject.HasScenarioEdits ||
+            _currentProject.HasUnitDoodadEdits ||
+            _currentProject.HasRegionEdits ||
+            _currentProject.HasCameraEdits ||
+            _currentProject.HasSoundEdits ||
+            _currentProject.AllTriggerNodes.Any(t => t.IsModified);
+
+        bool hasExistingValidScript =
+            !string.IsNullOrWhiteSpace(_currentProject.RawMapScript) &&
+            (_isMapCompiledAndReady ||
+             _currentProject.RawMpqFiles.ContainsKey("war3map.j") ||
+             _currentProject.RawMpqFiles.ContainsKey(@"scripts\war3map.j"));
+
+        bool useSmartFastSave = _settings.EnableSmartFastSave && !forceFullCompile && !hasScriptRelatedEdits && hasExistingValidScript;
+
         MapProgressWindow? progressWin = null;
         try
         {
             var sw = Stopwatch.StartNew();
-            TxtStatusBarLeft.Text = "Compilando y validando código JASS/vJASS del mapa (JassHelper / PJass)...";
+            TxtStatusBarLeft.Text = useSmartFastSave
+                ? "⚡ Guardado rápido inteligente (sin cambios de script — omitiendo compilador)..."
+                : "Compilando y validando código JASS/vJASS del mapa (JassHelper / PJass)...";
 
             if (IsLoaded && IsVisible)
             {
-                progressWin = new MapProgressWindow("World Editor — Guardando Mapa...", _currentProject.FileName, "Sincronizando variables globales y triggers GUI...")
+                progressWin = new MapProgressWindow(
+                    useSmartFastSave ? "World Editor — Guardado Rápido..." : "World Editor — Guardando Mapa...",
+                    _currentProject.FileName,
+                    useSmartFastSave
+                        ? "Empaquetando cambios de terreno / objetos / imports (script sin cambios)..."
+                        : "Sincronizando variables globales y triggers GUI...")
                 {
                     Owner = this
                 };
                 progressWin.Show();
-                progressWin.UpdateProgress(10, "Sincronizando variables globales (udg_*) y triggers GUI...");
+                progressWin.UpdateProgress(useSmartFastSave ? 35 : 10,
+                    useSmartFastSave
+                        ? "Omitiendo JassHelper (script sin cambios)..."
+                        : "Sincronizando variables globales (udg_*) y triggers GUI...");
                 await Task.Yield();
             }
 
-            // 0. Sincronizar variables globales udg_* con globals ... endglobals
-            JassKnowledgeService.SyncGlobalVariablesToScript(_currentProject);
+            string sourceScriptBeforeCompile = _currentProject.RawMapScript;
+            bool hadCompiledScriptDiff = false;
 
-            // 1. Inyectar y sincronizar todos los disparadores GUI en el script de mapa
-            var guiTriggers = _currentProject.AllTriggerNodes.Where(n => n.Kind == TriggerNodeKind.GuiTrigger).ToList();
-            if (guiTriggers.Count > 0)
+            if (!useSmartFastSave)
             {
-                var sbGui = new StringBuilder();
-                var sbInits = new StringBuilder();
+                // 0. Sincronizar variables globales udg_* con globals ... endglobals
+                JassKnowledgeService.SyncGlobalVariablesToScript(_currentProject);
 
-                foreach (var g in guiTriggers)
+                // 1. Inyectar y sincronizar todos los disparadores GUI en el script de mapa
+                var guiTriggers = _currentProject.AllTriggerNodes.Where(n => n.Kind == TriggerNodeKind.GuiTrigger).ToList();
+                if (guiTriggers.Count > 0)
                 {
-                    var cleanName = System.Text.RegularExpressions.Regex.Replace(g.Name, @"[^A-Za-z0-9_]", "_");
-                    if (string.IsNullOrWhiteSpace(cleanName)) cleanName = "Untitled";
+                    var sbGui = new StringBuilder();
+                    var sbInits = new StringBuilder();
 
-                    // Asegurar declaración de la variable global de trigger
-                    var scriptRef = _currentProject.RawMapScript;
-                    EnsureGlobalTriggerDeclaration(ref scriptRef, $"gg_trg_{cleanName}");
-                    _currentProject.RawMapScript = scriptRef;
-
-                    bool alreadyInScript = System.Text.RegularExpressions.Regex.IsMatch(
-                        _currentProject.RawMapScript,
-                        $@"function\s+InitTrig_{System.Text.RegularExpressions.Regex.Escape(cleanName)}\b");
-
-                    if (!alreadyInScript)
+                    foreach (var g in guiTriggers)
                     {
-                        var code = string.IsNullOrWhiteSpace(g.Code) || g.IsModified ? g.GenerateJassFromGui() : g.Code;
-                        g.Code = code;
+                        var cleanName = System.Text.RegularExpressions.Regex.Replace(g.Name, @"[^A-Za-z0-9_]", "_");
+                        if (string.IsNullOrWhiteSpace(cleanName)) cleanName = "Untitled";
 
-                        sbGui.AppendLine($"// Trigger: {g.Name}");
-                        sbGui.AppendLine(code);
-                        sbGui.AppendLine();
+                        // Asegurar declaración de la variable global de trigger
+                        var scriptRef = _currentProject.RawMapScript;
+                        EnsureGlobalTriggerDeclaration(ref scriptRef, $"gg_trg_{cleanName}");
+                        _currentProject.RawMapScript = scriptRef;
 
-                        if (g.IsEnabled)
-                            sbInits.AppendLine($"    call InitTrig_{cleanName}()");
+                        bool alreadyInScript = System.Text.RegularExpressions.Regex.IsMatch(
+                            _currentProject.RawMapScript,
+                            $@"function\s+InitTrig_{System.Text.RegularExpressions.Regex.Escape(cleanName)}\b");
+
+                        if (!alreadyInScript)
+                        {
+                            var code = string.IsNullOrWhiteSpace(g.Code) || g.IsModified ? g.GenerateJassFromGui() : g.Code;
+                            g.Code = code;
+
+                            sbGui.AppendLine($"// Trigger: {g.Name}");
+                            sbGui.AppendLine(code);
+                            sbGui.AppendLine();
+
+                            if (g.IsEnabled)
+                                sbInits.AppendLine($"    call InitTrig_{cleanName}()");
+                        }
+                        else if (g.IsEnabled)
+                        {
+                            // Asegurar que InitCustomTriggers invoque el trigger aunque sus funciones ya existieran en el script
+                            JassKnowledgeService.EnsureTriggerCallAndGlobal(_currentProject, cleanName, ensureInitCall: true);
+                        }
                     }
-                    else if (g.IsEnabled)
+
+                    if (sbGui.Length > 0)
                     {
-                        // Asegurar que InitCustomTriggers invoque el trigger aunque sus funciones ya existieran en el script
-                        JassKnowledgeService.EnsureTriggerCallAndGlobal(_currentProject, cleanName, ensureInitCall: true);
+                        if (_currentProject.RawMapScript.Contains("function InitCustomTriggers takes nothing returns nothing"))
+                        {
+                            _currentProject.RawMapScript = _currentProject.RawMapScript.Replace(
+                                "function InitCustomTriggers takes nothing returns nothing",
+                                sbGui.ToString() + "\nfunction InitCustomTriggers takes nothing returns nothing\n" + sbInits.ToString());
+                        }
+                        else if (_currentProject.RawMapScript.Contains("function main takes nothing returns nothing"))
+                        {
+                            _currentProject.RawMapScript = _currentProject.RawMapScript.Replace(
+                                "function main takes nothing returns nothing",
+                                sbGui.ToString() + "\nfunction main takes nothing returns nothing\n" + sbInits.ToString());
+                        }
+                        else
+                        {
+                            _currentProject.RawMapScript += "\n" + sbGui.ToString();
+                        }
                     }
                 }
 
-                if (sbGui.Length > 0)
+                // 2. Sincronizar cambios del mundo (escenario/unidades/regiones) al script antes de compilar
+                // para que los triggers referencien variables generadas y el código fuente conserve los cambios tras guardar.
+                _mapMpqService.SyncWorldEditsToScript(_currentProject);
+
+                // 3. Ejecutar compilación y validación del script (+ Auto-Null anti-leaks si está activo)
+                progressWin?.UpdateProgress(28, "Compilando y validando código JASS / vJASS (JassHelper / PJass)...");
+                await Task.Yield();
+
+                sourceScriptBeforeCompile = _currentProject.RawMapScript;
+                var compileRes = await _compilerService.ValidateAndCompileAsync(sourceScriptBeforeCompile, _settings, _currentProject.FileName);
+
+                _diagnostics.Clear();
+                foreach (var d in compileRes.Diagnostics)
+                    _diagnostics.Add(d);
+
+                _mainCodeIde.UpdateDiagnostics(_diagnostics);
+
+                if (_standaloneTriggerEditorWindow != null && _standaloneTriggerEditorWindow.IsLoaded)
                 {
-                    if (_currentProject.RawMapScript.Contains("function InitCustomTriggers takes nothing returns nothing"))
-                    {
-                        _currentProject.RawMapScript = _currentProject.RawMapScript.Replace(
-                            "function InitCustomTriggers takes nothing returns nothing",
-                            sbGui.ToString() + "\nfunction InitCustomTriggers takes nothing returns nothing\n" + sbInits.ToString());
-                    }
-                    else if (_currentProject.RawMapScript.Contains("function main takes nothing returns nothing"))
-                    {
-                        _currentProject.RawMapScript = _currentProject.RawMapScript.Replace(
-                            "function main takes nothing returns nothing",
-                            sbGui.ToString() + "\nfunction main takes nothing returns nothing\n" + sbInits.ToString());
-                    }
-                    else
-                    {
-                        _currentProject.RawMapScript += "\n" + sbGui.ToString();
-                    }
+                    _standaloneTriggerEditorWindow.UpdateDiagnostics(_diagnostics);
+                }
+                _embeddedTriggerEditorWindow?.UpdateDiagnostics(_diagnostics);
+
+                var hasErrors = compileRes.Diagnostics.Any(d => string.Equals(d.Severity, "Error", StringComparison.OrdinalIgnoreCase)) || !compileRes.Success;
+
+                if (hasErrors)
+                {
+                    progressWin?.Close();
+                    progressWin = null;
+
+                    _isMapCompiledAndReady = false;
+                    UpdateTestButtonState();
+
+                    TxtStatusBarLeft.Text = $"❌ Compilación fallida: se encontraron errores de sintaxis en '{_currentProject.FileName}'.";
+                    TxtStatusBarRight.Text = "Errores detectados";
+
+                    var errorCount = compileRes.Diagnostics.Count(d => string.Equals(d.Severity, "Error", StringComparison.OrdinalIgnoreCase));
+                    var errorSample = string.Join("\n", compileRes.Diagnostics
+                        .Where(d => string.Equals(d.Severity, "Error", StringComparison.OrdinalIgnoreCase))
+                        .Take(5)
+                        .Select(d => $"• {d.DisplayLine} [{d.TriggerOrFile}]: {d.Message}"));
+
+                    MessageBox.Show(
+                        this,
+                        $"Se encontraron {errorCount} error(es) de compilación en el mapa:\n\n{errorSample}\n\n" +
+                        "Debe corregir los errores de código en el Editor de Triggers antes de poder guardar y probar el mapa en Warcraft III.",
+                        "Compilador Warcraft III — Errores Encontrados",
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Error);
+
+                    return false;
+                }
+
+                // 3. Compilación limpia: preparar script compilado para guardar en MPQ
+                hadCompiledScriptDiff = !string.IsNullOrWhiteSpace(compileRes.CompiledScript) &&
+                                        !string.Equals(compileRes.CompiledScript, sourceScriptBeforeCompile, StringComparison.Ordinal);
+                if (!string.IsNullOrWhiteSpace(compileRes.CompiledScript))
+                {
+                    _currentProject.RawMapScript = compileRes.CompiledScript;
                 }
             }
 
-            // 2. Sincronizar cambios del mundo (escenario/unidades/regiones) al script antes de compilar
-            // para que los triggers referencien variables generadas y el código fuente conserve los cambios tras guardar.
-            _mapMpqService.SyncWorldEditsToScript(_currentProject);
-
-            // 3. Ejecutar compilación y validación del script
-            progressWin?.UpdateProgress(28, "Compilando y validando código JASS / vJASS (JassHelper / PJass)...");
-            await Task.Yield();
-
-            var sourceScriptBeforeCompile = _currentProject.RawMapScript;
-            var compileRes = await _compilerService.ValidateAndCompileAsync(sourceScriptBeforeCompile, _settings, _currentProject.FileName);
-
-            _diagnostics.Clear();
-            foreach (var d in compileRes.Diagnostics)
-                _diagnostics.Add(d);
-
-            _mainCodeIde.UpdateDiagnostics(_diagnostics);
-
-            if (_standaloneTriggerEditorWindow != null && _standaloneTriggerEditorWindow.IsLoaded)
-            {
-                _standaloneTriggerEditorWindow.UpdateDiagnostics(_diagnostics);
-            }
-            _embeddedTriggerEditorWindow?.UpdateDiagnostics(_diagnostics);
-
-            var hasErrors = compileRes.Diagnostics.Any(d => string.Equals(d.Severity, "Error", StringComparison.OrdinalIgnoreCase)) || !compileRes.Success;
-
-            if (hasErrors)
-            {
-                progressWin?.Close();
-                progressWin = null;
-
-                _isMapCompiledAndReady = false;
-                UpdateTestButtonState();
-
-                TxtStatusBarLeft.Text = $"❌ Compilación fallida: se encontraron errores de sintaxis en '{_currentProject.FileName}'.";
-                TxtStatusBarRight.Text = "Errores detectados";
-
-                var errorCount = compileRes.Diagnostics.Count(d => string.Equals(d.Severity, "Error", StringComparison.OrdinalIgnoreCase));
-                var errorSample = string.Join("\n", compileRes.Diagnostics
-                    .Where(d => string.Equals(d.Severity, "Error", StringComparison.OrdinalIgnoreCase))
-                    .Take(5)
-                    .Select(d => $"• {d.DisplayLine} [{d.TriggerOrFile}]: {d.Message}"));
-
-                MessageBox.Show(
-                    this,
-                    $"Se encontraron {errorCount} error(es) de compilación en el mapa:\n\n{errorSample}\n\n" +
-                    "Debe corregir los errores de código en el Editor de Triggers antes de poder guardar y probar el mapa en Warcraft III.",
-                    "Compilador Warcraft III — Errores Encontrados",
-                    MessageBoxButton.OK,
-                    MessageBoxImage.Error);
-
-                return false;
-            }
-
-            // 3. Compilación limpia: guardar archivo MPQ
-            bool hadCompiledScriptDiff = !string.IsNullOrWhiteSpace(compileRes.CompiledScript) &&
-                                         !string.Equals(compileRes.CompiledScript, sourceScriptBeforeCompile, StringComparison.Ordinal);
-            if (!string.IsNullOrWhiteSpace(compileRes.CompiledScript))
-            {
-                _currentProject.RawMapScript = compileRes.CompiledScript;
-            }
-
-            TxtStatusBarLeft.Text = "Empaquetando Triggers (F4) y Objetos (F6) en el archivo MPQ...";
+            TxtStatusBarLeft.Text = useSmartFastSave
+                ? "⚡ Guardado rápido: empaquetando cambios en el archivo MPQ..."
+                : "Empaquetando Triggers (F4) y Objetos (F6) en el archivo MPQ...";
             progressWin?.UpdateProgress(48, "Empaquetando datos en archivo MPQ...");
             await Task.Run(() => _mapMpqService.SaveMap(_currentProject, _currentProject.FilePath, (pct, msg) =>
             {
                 progressWin?.UpdateProgress(pct, msg);
             }));
 
-            // Solo restaurar el script fuente sin compilar si JassHelper generó un script compilado distinto
-            // (p.ej. vJass); sourceScriptBeforeCompile ya incluye las entidades/regiones/escenario sincronizados.
+            // Solo restaurar el script fuente sin compilar si JassHelper/Auto-Null generó un script compilado distinto
             if (hadCompiledScriptDiff)
             {
                 _currentProject.RawMapScript = sourceScriptBeforeCompile;
@@ -2937,8 +3631,12 @@ endlibrary
             _isMapCompiledAndReady = true;
             UpdateTestButtonState();
 
-            TxtStatusBarLeft.Text = $"✔ Mapa '{_currentProject.FileName}' guardado y compilado con éxito en {sw.Elapsed.TotalSeconds:F2}s. ¡Listo para probar (F9)!";
-            TxtStatusBarRight.Text = "Compilación: 0 errores | Listo para probar";
+            TxtStatusBarLeft.Text = useSmartFastSave
+                ? $"⚡ Guardado rápido de '{_currentProject.FileName}' en {sw.Elapsed.TotalSeconds:F2}s (script sin cambios — compilador omitido). ¡Listo (F9)!"
+                : $"✔ Mapa '{_currentProject.FileName}' guardado y compilado con éxito en {sw.Elapsed.TotalSeconds:F2}s. ¡Listo para probar (F9)!";
+            TxtStatusBarRight.Text = useSmartFastSave
+                ? "Guardado rápido | Listo para probar"
+                : "Compilación: 0 errores | Listo para probar";
 
             return true;
         }
@@ -2950,36 +3648,94 @@ endlibrary
 
     private async void BtnSaveAndCompile_Click(object sender, RoutedEventArgs e)
     {
-        await SaveAndCompileMapAsync();
+        await SaveAndCompileMapAsync(forceFullCompile: true);
     }
 
     private async void BtnSaveMap_Click(object sender, RoutedEventArgs e)
     {
-        await SaveAndCompileMapAsync();
+        await SaveAndCompileMapAsync(forceFullCompile: false);
     }
 
-    private void BtnTestMap_Click(object sender, RoutedEventArgs e)
+    private void CmbTestPlayerSlot_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!IsLoaded || _settings == null) return;
+        if (CmbTestPlayerSlot.SelectedItem is ComboBoxItem { Tag: string tag } && int.TryParse(tag, out int slot))
+        {
+            _settings.TestPlayerSlot = Math.Clamp(slot, 0, 11);
+            _settings.Save();
+        }
+    }
+
+    private void CmbTestInstanceCount_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!IsLoaded || _settings == null) return;
+        if (CmbTestInstanceCount.SelectedItem is ComboBoxItem { Tag: string tag } && int.TryParse(tag, out int cnt))
+        {
+            _settings.TestInstanceCount = Math.Clamp(cnt, 1, 4);
+            _settings.Save();
+        }
+    }
+
+    private void ChkShowHiddenUnits_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded || _settings == null) return;
+        _settings.ShowHiddenUnitsInPalette = ChkShowHiddenUnits.IsChecked == true;
+        _settings.Save();
+        RefreshToolPaletteList();
+    }
+
+    private void BtnCloseAllWar3_Click(object sender, RoutedEventArgs e)
+    {
+        int closed = TestMapRunnerService.CloseAllWarcraft3Processes();
+        TxtStatusBarLeft.Text = closed > 0
+            ? $"⏹ Se cerraron {closed} instancia(s) activa(s) de Warcraft III."
+            : "No había ninguna instancia activa de Warcraft III abierta.";
+    }
+
+    private async void BtnTestMap_Click(object sender, RoutedEventArgs e)
     {
         if (_currentProject == null)
             return;
 
         if (!_isMapCompiledAndReady || _currentProject.HasUnsavedChanges)
         {
-            MessageBox.Show(
-                this,
-                "El mapa tiene cambios sin guardar o no ha sido compilado.\n\n" +
-                "Por favor haga clic en '💾 Guardar (Ctrl+S / F7)' primero para compilar y guardar el mapa antes de probarlo.",
-                "Compilación Requerida",
-                MessageBoxButton.OK,
-                MessageBoxImage.Information);
-            return;
+            if (_settings.AutoSaveBeforeTest)
+            {
+                bool savedOk = await SaveAndCompileMapAsync(forceFullCompile: false);
+                if (!savedOk)
+                    return;
+            }
+            else
+            {
+                MessageBox.Show(
+                    this,
+                    "El mapa tiene cambios sin guardar o no ha sido compilado.\n\n" +
+                    "Por favor haga clic en '💾 Guardar (Ctrl+S / F7)' primero para compilar y guardar el mapa antes de probarlo.",
+                    "Compilación Requerida",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Information);
+                return;
+            }
         }
 
         try
         {
-            TxtStatusBarLeft.Text = "Lanzando mapa en Warcraft III 1.27b...";
-            _compilerService.LaunchMapInWarcraft3(_currentProject.FilePath, _settings);
-            TxtStatusBarLeft.Text = $"Jugando '{_currentProject.FileName}' en Warcraft III 1.27b";
+            int slot = _settings.TestPlayerSlot;
+            int instances = _settings.TestInstanceCount;
+            if (CmbTestPlayerSlot?.SelectedItem is ComboBoxItem { Tag: string sTag } && int.TryParse(sTag, out int parsedSlot))
+                slot = Math.Clamp(parsedSlot, 0, 11);
+            if (CmbTestInstanceCount?.SelectedItem is ComboBoxItem { Tag: string iTag } && int.TryParse(iTag, out int parsedInst))
+                instances = Math.Clamp(parsedInst, 1, 4);
+
+            TxtStatusBarLeft.Text = instances > 1
+                ? $"Lanzando {instances} ventanas de Warcraft III 1.27b para prueba LAN..."
+                : $"Lanzando '{_currentProject.FileName}' como Jugador {slot + 1} en Warcraft III 1.27b...";
+
+            TestMapRunnerService.LaunchTestMap(_currentProject.FilePath, _settings, slot, instances);
+
+            TxtStatusBarLeft.Text = instances > 1
+                ? $"▶ {instances} instancias abiertas en modo ventana (crea partida LAN con 'Maps\\Test\\WorldEditTestMap')."
+                : $"▶ Jugando '{_currentProject.FileName}' en Warcraft III 1.27b (Jugador {slot + 1}).";
         }
         catch (Exception ex)
         {
@@ -3182,6 +3938,11 @@ endlibrary
             OpenOrFocusTriggerEditorWindow();
             e.Handled = true;
         }
+        else if (e.Key == Key.F5)
+        {
+            OpenOrFocusSoundEditorWindow();
+            e.Handled = true;
+        }
         else if (e.Key == Key.F6)
         {
             OpenOrFocusObjectEditorWindow(W3ObjectCategory.Units);
@@ -3192,9 +3953,17 @@ endlibrary
             BtnSaveAndCompile_Click(sender, e);
             e.Handled = true;
         }
+        else if (e.Key == Key.F8)
+        {
+            OpenOrFocusAiEditorWindow();
+            e.Handled = true;
+        }
         else if (e.Key == Key.F9)
         {
-            BtnTestMap_Click(sender, e);
+            if (Keyboard.Modifiers == ModifierKeys.Shift)
+                BtnCloseAllWar3_Click(sender, e);
+            else
+                BtnTestMap_Click(sender, e);
             e.Handled = true;
         }
         else if (e.Key == Key.F12)
@@ -3224,7 +3993,24 @@ endlibrary
         }
         else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.S)
         {
-            BtnSaveAndCompile_Click(sender, e);
+            BtnSaveMap_Click(sender, e);
+            e.Handled = true;
+        }
+        else if ((Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift) ||
+                  Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift | ModifierKeys.Alt)) &&
+                 e.Key == Key.X && TabMapViewport.IsSelected && !IsTextInputFocused() && _hasLastCursorPos)
+        {
+            bool includeZ = (Keyboard.Modifiers & ModifierKeys.Alt) == ModifierKeys.Alt;
+            CopyCoordinatesToClipboard(_lastCursorWx, _lastCursorWy, _lastCursorWz, includeZ);
+            e.Handled = true;
+        }
+        else if ((Keyboard.Modifiers == ModifierKeys.Control || Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift)) &&
+                 (e.Key == Key.PageUp || e.Key == Key.PageDown) &&
+                 TabMapViewport.IsSelected && !IsTextInputFocused() && _selectedEntities.Count > 0)
+        {
+            float step = (Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift ? 64f : 16f;
+            float deltaZ = e.Key == Key.PageUp ? step : -step;
+            NudgeSelectedEntitiesHeight(deltaZ);
             e.Handled = true;
         }
         else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.Z && !IsTextInputFocused())
@@ -3311,6 +4097,11 @@ endlibrary
         if (ChkShowBounds != null) ChkShowBounds.IsChecked = _settings.ShowCameraBounds;
         if (MenuToggleWeather != null) MenuToggleWeather.IsChecked = _settings.ShowWeather;
         if (ChkIgnorePathing != null) ChkIgnorePathing.IsChecked = _settings.IgnoreEntityPathing;
+        if (ChkShowHiddenUnits != null) ChkShowHiddenUnits.IsChecked = _settings.ShowHiddenUnitsInPalette;
+        if (CmbTestPlayerSlot != null)
+            CmbTestPlayerSlot.SelectedIndex = Math.Clamp(_settings.TestPlayerSlot, 0, 11);
+        if (CmbTestInstanceCount != null)
+            CmbTestInstanceCount.SelectedIndex = Math.Clamp(_settings.TestInstanceCount - 1, 0, 3);
         if (FloatingToolPalette != null)
             FloatingToolPalette.Visibility = _settings.ShowToolPalette ? Visibility.Visible : Visibility.Collapsed;
 

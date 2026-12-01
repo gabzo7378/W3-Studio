@@ -33,6 +33,7 @@
             <MenuItem Header="_Archivo">
                 <MenuItem Header="Nuevo Mapa (.w3m)..." InputGestureText="Ctrl+N" Click="BtnNewMap_Click"/>
                 <MenuItem Header="Abrir Mapa (.w3x / .w3m)..." InputGestureText="Ctrl+O" Click="BtnOpenMap_Click"/>
+                <MenuItem Header="Editor de Campañas (.w3n)..." Click="BtnOpenCampaignEditor_Click"/>
                 <MenuItem Header="Guardar Mapa" InputGestureText="Ctrl+S" Click="BtnSaveMap_Click"/>
                 <MenuItem Header="Cerrar Mapa" Click="BtnCloseMap_Click"/>
                 <MenuItem x:Name="MenuRecentMaps" Header="Mapas Recientes"/>
@@ -73,9 +74,12 @@
                 <MenuItem Header="Editor de Triggers (vJASS / JASS)" InputGestureText="F4" Click="BtnFocusTriggers_Click">
                     <MenuItem.Icon><Image Source="pack://application:,,,/Assets/Icons/triggers.png" Width="16" Height="16"/></MenuItem.Icon>
                 </MenuItem>
+                <MenuItem Header="Editor de Sonidos y Música 3D (war3map.w3s)" InputGestureText="F5" Click="BtnOpenSoundEditor_Click"/>
                 <MenuItem Header="Editor de Objetos (Unidades, Ítems, Habilidades)" InputGestureText="F6" Click="BtnFocusObjects_Click">
                     <MenuItem.Icon><Image Source="pack://application:,,,/Assets/Icons/objects.png" Width="16" Height="16"/></MenuItem.Icon>
                 </MenuItem>
+                <MenuItem Header="Editor de Campañas Multi-Mapa (.w3n)..." Click="BtnOpenCampaignEditor_Click"/>
+                <MenuItem Header="Editor de Inteligencia Artificial (.wai / .ai)" InputGestureText="F8" Click="BtnOpenAiEditor_Click"/>
                 <MenuItem Header="Gestor de Importaciones" InputGestureText="F12" Click="BtnFocusImports_Click">
                     <MenuItem.Icon><Image Source="pack://application:,,,/Assets/Icons/imports.png" Width="16" Height="16"/></MenuItem.Icon>
                 </MenuItem>
@@ -181,6 +185,15 @@
                             <TextBlock Text="Imports (F12)" VerticalAlignment="Center"/>
                         </StackPanel>
                     </Button>
+                    <Button Style="{StaticResource WeToolbarIconBtn}" Padding="6,2" Margin="0,1,3,1" ToolTip="Editor de Sonidos y Música 3D (war3map.w3s — F5)" Click="BtnOpenSoundEditor_Click">
+                        <TextBlock Text="🔊 Sonidos (F5)" VerticalAlignment="Center"/>
+                    </Button>
+                    <Button Style="{StaticResource WeToolbarIconBtn}" Padding="6,2" Margin="0,1,3,1" ToolTip="Editor de Inteligencia Artificial (war3map.wai / common.ai — F8)" Click="BtnOpenAiEditor_Click">
+                        <TextBlock Text="🤖 IA (F8)" VerticalAlignment="Center"/>
+                    </Button>
+                    <Button Style="{StaticResource WeToolbarIconBtn}" Padding="6,2" Margin="0,1,3,1" ToolTip="Editor de Campañas Multi-Mapa (.w3n / war3campaign.w3f)" Click="BtnOpenCampaignEditor_Click">
+                        <TextBlock Text="📚 Campañas (.w3n)" VerticalAlignment="Center"/>
+                    </Button>
 
                     <Rectangle Width="1" Height="20" Fill="{DynamicResource Win10Border}" Margin="3,1,5,1"/>
 
@@ -195,6 +208,29 @@
                             <Image Source="pack://application:,,,/Assets/Icons/play.png" Width="15" Height="15" Margin="0,0,4,0" RenderOptions.BitmapScalingMode="HighQuality"/>
                             <TextBlock Text="Probar (F9)" Foreground="{DynamicResource ThemeSuccessText}" VerticalAlignment="Center"/>
                         </StackPanel>
+                    </Button>
+                    <ComboBox x:Name="CmbTestPlayerSlot" Width="106" Height="23" Margin="0,1,3,1" FontSize="11" SelectedIndex="0" SelectionChanged="CmbTestPlayerSlot_SelectionChanged" ToolTip="Elegir con qué Jugador probar el mapa en TestMode (sin parches de memoria)">
+                        <ComboBoxItem Content="J1 (Rojo)" Tag="0"/>
+                        <ComboBoxItem Content="J2 (Azul)" Tag="1"/>
+                        <ComboBoxItem Content="J3 (Teal)" Tag="2"/>
+                        <ComboBoxItem Content="J4 (Púrpura)" Tag="3"/>
+                        <ComboBoxItem Content="J5 (Amarillo)" Tag="4"/>
+                        <ComboBoxItem Content="J6 (Naranja)" Tag="5"/>
+                        <ComboBoxItem Content="J7 (Verde)" Tag="6"/>
+                        <ComboBoxItem Content="J8 (Rosa)" Tag="7"/>
+                        <ComboBoxItem Content="J9 (Gris)" Tag="8"/>
+                        <ComboBoxItem Content="J10 (Celeste)" Tag="9"/>
+                        <ComboBoxItem Content="J11 (Verde Osc.)" Tag="10"/>
+                        <ComboBoxItem Content="J12 (Marrón)" Tag="11"/>
+                    </ComboBox>
+                    <ComboBox x:Name="CmbTestInstanceCount" Width="68" Height="23" Margin="0,1,3,1" FontSize="11" SelectedIndex="0" SelectionChanged="CmbTestInstanceCount_SelectionChanged" ToolTip="Cantidad de ventanas de Warcraft III a abrir (2x–4x en modo ventana para pruebas LAN locales)">
+                        <ComboBoxItem Content="1x" Tag="1"/>
+                        <ComboBoxItem Content="2x LAN" Tag="2"/>
+                        <ComboBoxItem Content="3x LAN" Tag="3"/>
+                        <ComboBoxItem Content="4x LAN" Tag="4"/>
+                    </ComboBox>
+                    <Button x:Name="BtnCloseAllWar3" Style="{StaticResource WeToolbarIconBtn}" Padding="6,2" Margin="0,1,3,1" ToolTip="Cerrar todas las ventanas abiertas de Warcraft III (Shift+F9)" Click="BtnCloseAllWar3_Click">
+                        <TextBlock Text="⏹ Cerrar WC3" FontSize="11" VerticalAlignment="Center"/>
                     </Button>
             </WrapPanel>
         </Border>
@@ -592,8 +628,15 @@
                                                 <ComboBoxItem Content="Héroes" Tag="heroes"/>
                                                 <ComboBoxItem Content="Edificios" Tag="buildings"/>
                                                 <ComboBoxItem Content="Ítems" Tag="items"/>
+                                                <ComboBoxItem Content="Ocultas / Dummies (uloc)" Tag="hidden"/>
                                             </ComboBox>
                                         </Grid>
+
+                                        <CheckBox x:Name="ChkShowHiddenUnits" Margin="0,4,0,0" FontSize="10.5" IsChecked="True"
+                                                  ToolTip="Muestra unidades ocultas del motor como 'uloc' (Locust), dummies y soportes especiales en el catálogo."
+                                                  Checked="ChkShowHiddenUnits_Changed" Unchecked="ChkShowHiddenUnits_Changed">
+                                            <TextBlock Text="Mostrar unidades ocultas (uloc, dummies)"/>
+                                        </CheckBox>
 
                                         <CheckBox x:Name="ChkIgnorePathing" Margin="0,4,0,0" FontSize="10.5"
                                                   ToolTip="Desactivado (recomendado): aplica snap de grilla WC3 y bloquea colocación/movimiento sobre agua, cliffs u otros edificios."
@@ -772,6 +815,14 @@
                                                     Click="BtnExportHeightmap_Click"/>
                                         </UniformGrid>
 
+                                        <CheckBox x:Name="ChkTerrainNoLimits"
+                                                  Content="★ Modo Sin Límites JNGP (Cliffs 0..15)"
+                                                  FontSize="10.5"
+                                                  Margin="0,0,0,6"
+                                                  ToolTip="Desbloquea acantilados verticales de más de 2 niveles, capa máxima 15 y pinceles hasta tamaño 32."
+                                                  Checked="ChkTerrainNoLimits_Changed"
+                                                  Unchecked="ChkTerrainNoLimits_Changed"/>
+
                                         <!-- 1. Apply Texture -->
                                         <CheckBox x:Name="ChkApplyTexture"
                                                   Content="Apply Texture"
@@ -884,6 +935,25 @@
                                                         </Viewbox>
                                                     </ToggleButton>
                                                 </UniformGrid>
+                                                <UniformGrid Columns="4" Margin="0,3,0,2">
+                                                    <ToggleButton x:Name="BtnHeightSlope" Tag="Slope" Height="24" Margin="1" FontSize="9.5" Content="📐 Rampa" ToolTip="Pendiente A→B: 1er clic fija Origen A, 2do clic traza rampa lineal suave hacia B" Click="BtnHeightTool_Click"/>
+                                                    <ToggleButton x:Name="BtnHeightExact" Tag="SetExactHeight" Height="24" Margin="1" FontSize="9.5" Content="📏 Z Exacta" ToolTip="Fija los vértices a la altura Z exacta indicada abajo (Alt+Clic muestrea Z)" Click="BtnHeightTool_Click"/>
+                                                    <ToggleButton x:Name="BtnHeightTerrace" Tag="Terrace" Height="24" Margin="1" FontSize="9.5" Content="🪜 Terraza" ToolTip="Esculpe terrazas escalonadas naturales según el paso Z" Click="BtnHeightTool_Click"/>
+                                                    <ToggleButton x:Name="BtnHeightErosion" Tag="ThermalErosion" Height="24" Margin="1" FontSize="9.5" Content="⛰ Erosión" ToolTip="Relaja pendientes abruptas hacia un talud natural preservando cumbres" Click="BtnHeightTool_Click"/>
+                                                </UniformGrid>
+                                                <Grid Margin="2,2,2,0">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                        <ColumnDefinition Width="*"/>
+                                                        <ColumnDefinition Width="8"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                        <ColumnDefinition Width="*"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock Grid.Column="0" Text="Z:" FontSize="10" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                                    <TextBox x:Name="TxtTargetExactZ" Grid.Column="1" Text="0" Height="20" FontSize="10.5" Padding="3,0" Style="{StaticResource Win10TextBox}" ToolTip="Altura Z objetivo para 'Z Exacta'"/>
+                                                    <TextBlock Grid.Column="3" Text="Paso:" FontSize="10" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                                    <TextBox x:Name="TxtTerraceStepZ" Grid.Column="4" Text="64" Height="20" FontSize="10.5" Padding="3,0" Style="{StaticResource Win10TextBox}" ToolTip="Altura de escalón para 'Terraza'"/>
+                                                </Grid>
                                                 <DockPanel Margin="2,4,2,0">
                                                     <TextBlock x:Name="TxtHeightStrengthLabel" DockPanel.Dock="Left" Text="Fuerza: 1.0x" FontSize="10.5" Width="68" VerticalAlignment="Center"/>
                                                     <Slider x:Name="SldHeightStrength" Minimum="0.25" Maximum="2.50" Value="1.0" TickFrequency="0.25" SmallChange="0.25" IsSnapToTickEnabled="True" ValueChanged="SldHeightStrength_ValueChanged"/>
@@ -923,7 +993,7 @@
                                 <StackPanel x:Name="PnlTerrainSizeShape" Grid.Row="3" Margin="8,0,8,8">
                                     <DockPanel Margin="0,0,0,3">
                                         <TextBlock x:Name="TxtBrushSizeLabel" DockPanel.Dock="Left" Text="Size: 2" FontSize="11" Foreground="{DynamicResource Win10Text}" Width="55" VerticalAlignment="Center"/>
-                                        <Slider x:Name="SldBrushSize" Minimum="1" Maximum="16" Value="2" TickFrequency="1" IsSnapToTickEnabled="True" VerticalAlignment="Center" ValueChanged="SldBrushSize_ValueChanged"/>
+                                        <Slider x:Name="SldBrushSize" Minimum="1" Maximum="32" Value="2" TickFrequency="1" IsSnapToTickEnabled="True" VerticalAlignment="Center" ValueChanged="SldBrushSize_ValueChanged"/>
                                     </DockPanel>
                                     <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
                                         <Button x:Name="BtnSize1" Tag="1" Content="•" Width="26" Height="23" Style="{StaticResource Win10ClassicButton}" Margin="0,0,2,0" Click="BtnBrushSize_Click"/>
@@ -1060,54 +1130,174 @@
                 <TabItem x:Name="TabImports" Header=" 📦 Import Manager (F12) ">
                     <Grid Background="{DynamicResource Win10WindowBg}" AllowDrop="True" Drop="ImportsGrid_Drop" DragOver="ImportsGrid_DragOver">
                         <Grid.RowDefinitions>
-                            <RowDefinition Height="36"/>
+                            <RowDefinition Height="38"/>
                             <RowDefinition Height="*"/>
+                            <RowDefinition Height="24"/>
                         </Grid.RowDefinitions>
 
+                        <!-- Barra superior moderna: importar archivos/carpetas, lote, filtro de tipo y vista Lista/Mosaicos -->
                         <Border Grid.Row="0" Background="{DynamicResource Win10PanelBg}" BorderBrush="{DynamicResource Win10Border}" BorderThickness="0,0,0,1" Padding="8,0">
                             <DockPanel>
                                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                                    <TextBlock Text="Filtrar:" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                                    <TextBox x:Name="TxtImportFilter" Width="200" Style="{StaticResource Win10TextBox}" TextChanged="TxtImportFilter_TextChanged"/>
+                                    <ComboBox x:Name="CmbImportCategory" Width="135" Height="24" Margin="0,0,6,0" SelectedIndex="0" SelectionChanged="CmbImportCategory_SelectionChanged" ToolTip="Filtrar por tipo de recurso">
+                                        <ComboBoxItem Content="Todos los tipos" Tag="all"/>
+                                        <ComboBoxItem Content="Modelos (.mdx/.mdl)" Tag="model"/>
+                                        <ComboBoxItem Content="Texturas / Iconos" Tag="texture"/>
+                                        <ComboBoxItem Content="Audio (.mp3/.wav)" Tag="audio"/>
+                                        <ComboBoxItem Content="Scripts / Tablas" Tag="script"/>
+                                        <ComboBoxItem Content="Otros" Tag="other"/>
+                                    </ComboBox>
+                                    <RadioButton x:Name="RbImportViewList" GroupName="ImportViewMode" Content="Lista" IsChecked="True" Style="{StaticResource {x:Type ToggleButton}}" Height="24" Padding="8,0" Margin="0,0,2,0" Checked="ImportViewMode_Changed" ToolTip="Vista en tabla detallada"/>
+                                    <RadioButton x:Name="RbImportViewTiles" GroupName="ImportViewMode" Content="Mosaicos" Style="{StaticResource {x:Type ToggleButton}}" Height="24" Padding="8,0" Margin="0,0,8,0" Checked="ImportViewMode_Changed" ToolTip="Vista en mosaicos con miniaturas de iconos y texturas"/>
+                                    <TextBlock Text="Buscar:" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                                    <TextBox x:Name="TxtImportFilter" Width="170" Height="24" Style="{StaticResource Win10TextBox}" TextChanged="TxtImportFilter_TextChanged"/>
                                 </StackPanel>
 
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Button Style="{StaticResource Win10ClassicButton}" Margin="0,0,4,0" Click="BtnImportFiles_Click">
+                                    <Button Style="{StaticResource Win10ClassicButton}" Margin="0,0,4,0" Click="BtnImportFiles_Click" ToolTip="Importar uno o varios archivos (también puedes arrastrar y soltar archivos o carpetas)">
                                         <StackPanel Orientation="Horizontal">
                                             <Image Source="pack://application:,,,/Assets/Icons/add.png" Width="13" Height="13" Margin="0,0,4,0"/>
-                                            <TextBlock Text="Import File(s)..." VerticalAlignment="Center"/>
+                                            <TextBlock Text="Archivo(s)..." VerticalAlignment="Center"/>
                                         </StackPanel>
                                     </Button>
-                                    <Button Style="{StaticResource Win10ClassicButton}" Margin="0,0,4,0" Click="BtnExportSelectedFile_Click">
+                                    <Button Style="{StaticResource Win10ClassicButton}" Margin="0,0,4,0" Click="BtnImportFolder_Click" ToolTip="Importar una carpeta completa conservando todas sus subcarpetas">
+                                        <StackPanel Orientation="Horizontal">
+                                            <Image Source="pack://application:,,,/Assets/Icons/open.png" Width="13" Height="13" Margin="0,0,4,0"/>
+                                            <TextBlock Text="Carpeta..." VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                    </Button>
+                                    <Button Style="{StaticResource Win10ClassicButton}" Margin="0,0,4,0" Click="BtnExportSelectedFile_Click" ToolTip="Exportar el archivo o los archivos seleccionados">
                                         <StackPanel Orientation="Horizontal">
                                             <Image Source="pack://application:,,,/Assets/Icons/export_file.png" Width="13" Height="13" Margin="0,0,4,0"/>
-                                            <TextBlock Text="Export File..." VerticalAlignment="Center"/>
+                                            <TextBlock Text="Exportar Selección..." VerticalAlignment="Center"/>
                                         </StackPanel>
                                     </Button>
                                     <Button Style="{StaticResource Win10ClassicButton}" Margin="0,0,4,0" Click="BtnExportAllFiles_Click">
                                         <StackPanel Orientation="Horizontal">
-                                            <Image Source="pack://application:,,,/Assets/Icons/open.png" Width="13" Height="13" Margin="0,0,4,0"/>
-                                            <TextBlock Text="Export All Files..." VerticalAlignment="Center"/>
+                                            <Image Source="pack://application:,,,/Assets/Icons/save.png" Width="13" Height="13" Margin="0,0,4,0"/>
+                                            <TextBlock Text="Exportar Todo..." VerticalAlignment="Center"/>
                                         </StackPanel>
                                     </Button>
-                                    <Button Style="{StaticResource Win10ClassicButton}" Click="BtnDeleteImportedFile_Click">
+                                    <Button Style="{StaticResource Win10ClassicButton}" Click="BtnDeleteImportedFile_Click" ToolTip="Eliminar todos los archivos seleccionados (Supr)">
                                         <StackPanel Orientation="Horizontal">
                                             <Image Source="pack://application:,,,/Assets/Icons/delete.png" Width="13" Height="13" Margin="0,0,4,0"/>
-                                            <TextBlock Text="Delete File" VerticalAlignment="Center"/>
+                                            <TextBlock Text="Eliminar" VerticalAlignment="Center"/>
                                         </StackPanel>
                                     </Button>
                                 </StackPanel>
                             </DockPanel>
                         </Border>
 
-                        <DataGrid Grid.Row="1" x:Name="GridImports" AutoGenerateColumns="False">
-                            <DataGrid.Columns>
-                                <DataGridTextColumn Header="Full Path in MPQ" Binding="{Binding MpqPath, UpdateSourceTrigger=PropertyChanged}" Width="*"/>
-                                <DataGridTextColumn Header="File Type" Binding="{Binding FileCategory}" Width="210" IsReadOnly="True"/>
-                                <DataGridTextColumn Header="Size" Binding="{Binding SizeFormatted}" Width="100" IsReadOnly="True"/>
-                                <DataGridTextColumn Header="Status" Binding="{Binding Status}" Width="140" IsReadOnly="True"/>
-                            </DataGrid.Columns>
-                        </DataGrid>
+                        <!-- Cuerpo: Lista / Mosaicos + Inspector / Vista Previa Derecha -->
+                        <Grid Grid.Row="1">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="4"/>
+                                <ColumnDefinition Width="270" MinWidth="210" MaxWidth="380"/>
+                            </Grid.ColumnDefinitions>
+
+                            <!-- Vista 1: Tabla Lista (Selección múltiple) -->
+                            <DataGrid Grid.Column="0"
+                                      x:Name="GridImports"
+                                      AutoGenerateColumns="False"
+                                      SelectionMode="Extended"
+                                      SelectionChanged="GridImports_SelectionChanged"
+                                      PreviewKeyDown="ImportsView_PreviewKeyDown">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Full Path in MPQ" Binding="{Binding MpqPath, UpdateSourceTrigger=PropertyChanged}" Width="*"/>
+                                    <DataGridTextColumn Header="File Type" Binding="{Binding FileCategory}" Width="190" IsReadOnly="True"/>
+                                    <DataGridTextColumn Header="Size" Binding="{Binding SizeFormatted}" Width="90" IsReadOnly="True"/>
+                                    <DataGridTextColumn Header="Status" Binding="{Binding Status}" Width="140" IsReadOnly="True"/>
+                                </DataGrid.Columns>
+                            </DataGrid>
+
+                            <!-- Vista 2: Mosaicos con Miniaturas BLP/TGA (Selección múltiple) -->
+                            <ListBox Grid.Column="0"
+                                     x:Name="LstImportTiles"
+                                     Visibility="Collapsed"
+                                     SelectionMode="Extended"
+                                     Background="{DynamicResource Win10WindowBg}"
+                                     Foreground="{DynamicResource Win10Text}"
+                                     BorderThickness="0"
+                                     ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                     SelectionChanged="LstImportTiles_SelectionChanged"
+                                     PreviewKeyDown="ImportsView_PreviewKeyDown">
+                                <ListBox.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <WrapPanel IsItemsHost="True" Orientation="Horizontal" Margin="6"/>
+                                    </ItemsPanelTemplate>
+                                </ListBox.ItemsPanel>
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Width="116" Height="124" Margin="4" Padding="6"
+                                                Background="{DynamicResource Win10PanelBg}"
+                                                BorderBrush="{DynamicResource Win10Border}"
+                                                BorderThickness="1" CornerRadius="3"
+                                                ToolTip="{Binding MpqPath}">
+                                            <Grid>
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition Height="72"/>
+                                                    <RowDefinition Height="Auto"/>
+                                                    <RowDefinition Height="Auto"/>
+                                                </Grid.RowDefinitions>
+                                                <Border Grid.Row="0" Width="64" Height="64" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                        Background="#161922" BorderBrush="{DynamicResource Win10Border}" BorderThickness="1" CornerRadius="2">
+                                                    <Grid>
+                                                        <TextBlock Text="{Binding TypeBadge}" FontWeight="Bold" FontSize="13" Foreground="{DynamicResource ThemeAccentText}"
+                                                                   HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                        <Image Source="{Binding Thumbnail}" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality"/>
+                                                    </Grid>
+                                                </Border>
+                                                <TextBlock Grid.Row="1" Text="{Binding FileNameOnly}" FontSize="11" FontWeight="SemiBold"
+                                                           TextTrimming="CharacterEllipsis" HorizontalAlignment="Center" Margin="0,4,0,0"/>
+                                                <TextBlock Grid.Row="2" Text="{Binding SizeFormatted}" FontSize="10" Foreground="{DynamicResource ThemeTextMuted}"
+                                                           HorizontalAlignment="Center"/>
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+
+                            <GridSplitter Grid.Column="1" Width="4" HorizontalAlignment="Stretch" Background="{DynamicResource Win10Border}"/>
+
+                            <!-- Panel Derecho: Vista Previa de Textura/Icono y Editor Rápido de Ruta MPQ -->
+                            <Border Grid.Column="2" Background="{DynamicResource Win10PanelBg}" BorderBrush="{DynamicResource Win10Border}" BorderThickness="1,0,0,0" Padding="10">
+                                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                    <StackPanel>
+                                        <TextBlock Text="INSPECTOR DE RECURSO" FontWeight="Bold" FontSize="11.5" Foreground="{DynamicResource ThemeAccentText}" Margin="0,0,0,8"/>
+
+                                        <Border Width="184" Height="184" HorizontalAlignment="Center" Background="#12161F" BorderBrush="{DynamicResource Win10Border}" BorderThickness="1" CornerRadius="3" Margin="0,0,0,6">
+                                            <Grid>
+                                                <TextBlock x:Name="TxtImportPreviewPlaceholder" Text="Sin selección" Foreground="#7A8396" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" TextWrapping="Wrap" TextAlignment="Center" Margin="8"/>
+                                                <Image x:Name="ImgImportPreview" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" Margin="4"/>
+                                            </Grid>
+                                        </Border>
+                                        <TextBlock x:Name="TxtImportPreviewMeta" Text="Selecciona un archivo para previsualizar." Foreground="{DynamicResource ThemeTextMuted}" FontSize="11" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" Margin="0,0,0,10"/>
+
+                                        <Separator Margin="0,0,0,8"/>
+
+                                        <TextBlock Text="Ruta completa en MPQ:" FontWeight="SemiBold" FontSize="11" Margin="0,0,0,3"/>
+                                        <TextBox x:Name="TxtImportEditPath" Style="{StaticResource Win10TextBox}" Height="25" VerticalContentAlignment="Center" Margin="0,0,0,5" KeyDown="TxtImportEditPath_KeyDown"/>
+                                        <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                                            <Button Content="Aplicar Ruta" Style="{StaticResource Win10ClassicButton}" Padding="8,2" Margin="0,0,4,0" Click="BtnApplyImportPath_Click"/>
+                                            <Button Content="Quitar war3mapImported\" Style="{StaticResource Win10ClassicButton}" Padding="8,2" ToolTip="Elimina el prefijo 'war3mapImported\' de los archivos seleccionados" Click="BtnStripImportedPrefix_Click"/>
+                                        </StackPanel>
+
+                                        <TextBlock x:Name="TxtImportInspectorDetails" Text="" FontSize="11" Foreground="{DynamicResource ThemeTextMuted}" TextWrapping="Wrap" Margin="0,0,0,10"/>
+
+                                        <Border Background="{DynamicResource Win10WindowBg}" BorderBrush="{DynamicResource Win10Border}" BorderThickness="1" CornerRadius="3" Padding="8">
+                                            <TextBlock Text="💡 Tip: Arrastra archivos o carpetas enteras desde el Explorador de Windows aquí. Las subcarpetas y rutas BTN/DISBTN se conservan automáticamente."
+                                                       FontSize="10.5" Foreground="{DynamicResource ThemeTextMuted}" TextWrapping="Wrap"/>
+                                        </Border>
+                                    </StackPanel>
+                                </ScrollViewer>
+                            </Border>
+                        </Grid>
+
+                        <!-- Barra inferior de conteo y peso total -->
+                        <Border Grid.Row="2" Background="{DynamicResource Win10PanelBg}" BorderBrush="{DynamicResource Win10Border}" BorderThickness="0,1,0,0" Padding="8,0">
+                            <TextBlock x:Name="TxtImportsSummary" Text="0 archivos" FontSize="11" Foreground="{DynamicResource ThemeTextMuted}" VerticalAlignment="Center"/>
+                        </Border>
                     </Grid>
                 </TabItem>
 

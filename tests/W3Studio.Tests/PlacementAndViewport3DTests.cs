@@ -115,13 +115,16 @@ public class PlacementAndViewport3DTests
     [Fact]
     public void ScaleAndHeightHelpers_ClampWithinSafeWc3Bounds()
     {
-        Assert.Equal(0.1f, PlacementTransformHelper.ClampEntityScale(0.01f));
-        Assert.Equal(20.0f, PlacementTransformHelper.ClampEntityScale(99f));
+        Assert.Equal(0.01f, PlacementTransformHelper.ClampEntityScale(0.001f));
+        Assert.Equal(100.0f, PlacementTransformHelper.ClampEntityScale(999f));
         Assert.Equal(1.5f, PlacementTransformHelper.ClampEntityScale(1.5f));
 
+        var nonUniform = PlacementTransformHelper.ClampNonUniformScale(0.002f, 2.5f, 150f);
+        Assert.Equal((0.01f, 2.5f, 100.0f), nonUniform);
+
         Assert.Equal(116f, PlacementTransformHelper.NudgeHeight(100f, 16f));
-        Assert.Equal(-2048f, PlacementTransformHelper.NudgeHeight(-2040f, -100f));
-        Assert.Equal(4096f, PlacementTransformHelper.NudgeHeight(4090f, 50f));
+        Assert.Equal(-16384f, PlacementTransformHelper.NudgeHeight(-16380f, -100f));
+        Assert.Equal(16384f, PlacementTransformHelper.NudgeHeight(16380f, 50f));
     }
 }
 

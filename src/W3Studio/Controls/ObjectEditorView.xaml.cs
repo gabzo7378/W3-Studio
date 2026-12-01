@@ -1427,6 +1427,7 @@ public partial class ObjectEditorView : UserControl
         var tipCode = _selectedEntry.Category switch
         {
             W3ObjectCategory.Abilities => "atp1",
+            W3ObjectCategory.Items => "itip",
             W3ObjectCategory.Buffs => "ftip",
             W3ObjectCategory.Upgrades => "gtp1",
             _ => "utip"
@@ -1445,6 +1446,7 @@ public partial class ObjectEditorView : UserControl
         var uberCode = _selectedEntry.Category switch
         {
             W3ObjectCategory.Abilities => "aub1",
+            W3ObjectCategory.Items => "iutp",
             W3ObjectCategory.Buffs => "fube",
             W3ObjectCategory.Upgrades => "gub1",
             _ => "utub"
@@ -1459,7 +1461,7 @@ public partial class ObjectEditorView : UserControl
         return new HashSet<string>(
             (_currentProject?.Objects.Select(o => o.Rawcode) ?? Enumerable.Empty<string>())
             .Concat(_baseDataService?.AllBaseObjects.Keys ?? Enumerable.Empty<string>()),
-            StringComparer.OrdinalIgnoreCase);
+            StringComparer.Ordinal);
     }
 
     public void OpenNewCustomObjectDialog()
@@ -1550,11 +1552,65 @@ public partial class ObjectEditorView : UserControl
 
         var nameField = ObjectEditorHelper.GetNameFieldId(_activeCategory);
         SetOrCreateField(clone, nameField, clone.Name);
+        ObjectEditorHelper.RememberCreatedRawcode(newRawcode);
 
         _currentProject.Objects.Add(clone);
         _currentProject.HasObjectEdits = true;
         RebuildObjectTree(newRawcode);
         ObjectDataChanged?.Invoke(clone);
+    }
+
+    private void BtnQuickAutoQwer_Click(object sender, RoutedEventArgs e)
+    {
+        if (_selectedEntry == null)
+            return;
+
+        bool ok = Wc3ColorizerAndHotkeyService.ApplyQwerHotkeyToEntry(
+            _selectedEntry,
+            _baseDataService,
+            HotkeyTooltipStyle.BracketPrefix,
+            alsoFormatTooltip: true);
+
+        if (!ok)
+        {
+            MessageBox.Show(
+                Window.GetWindow(this),
+                "Este objeto o casilla fuera de la grilla 4×3 (ej. pasiva oculta) no utiliza tecla rápida activa.",
+                "Auto QWER",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+            return;
+        }
+
+        EnsureEntryRegisteredInProject(_selectedEntry);
+        DisplayObjectEntry(_selectedEntry);
+    }
+
+    private void BtnTooltipStudio_Click(object sender, RoutedEventArgs e)
+    {
+        OpenTooltipStudio(0);
+    }
+
+    public void OpenTooltipStudio(int initialTab = 0)
+    {
+        var dlg = new Wc3TooltipStudioWindow(_selectedEntry, _currentProject, _baseDataService, initialTab)
+        {
+            Owner = Window.GetWindow(this)
+        };
+        dlg.ShowDialog();
+
+        if (dlg.AnyChangesApplied)
+        {
+            if (_selectedEntry != null)
+            {
+                EnsureEntryRegisteredInProject(_selectedEntry);
+                RebuildObjectTree(_selectedEntry.Rawcode);
+            }
+            else
+            {
+                RebuildObjectTree();
+            }
+        }
     }
 
     private void BtnDeleteOrResetObject_Click(object sender, RoutedEventArgs e)

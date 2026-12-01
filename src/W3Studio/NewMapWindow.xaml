@@ -1,9 +1,9 @@
 <Window x:Class="W3Studio.NewMapWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Nuevo Mapa de Warcraft III (.w3m)"
+        Title="Nuevo Mapa de Warcraft III 1.27b (Estándar y No-Limits 480×480)"
         Icon="pack://application:,,,/Assets/W3Studio.ico"
-        Width="490" Height="450"
+        Width="540" Height="490"
         ResizeMode="NoResize"
         WindowStartupLocation="CenterOwner"
         Background="{DynamicResource Win10WindowBg}"
@@ -16,7 +16,7 @@
 
         <Border Grid.Row="0" Background="{DynamicResource Win10PanelBg}" BorderBrush="{DynamicResource Win10Border}" BorderThickness="1" Padding="12">
             <StackPanel>
-                <TextBlock Text="CONFIGURACIÓN DEL NUEVO MAPA (1.27b)" FontWeight="Bold" Foreground="{DynamicResource ThemeAccentText}" Margin="0,0,0,10"/>
+                <TextBlock Text="CONFIGURACIÓN DEL NUEVO MAPA (ESTÁNDAR + NO-LIMITS JNGP)" FontWeight="Bold" Foreground="{DynamicResource ThemeAccentText}" Margin="0,0,0,10"/>
 
                 <TextBlock Text="Nombre del Mapa:" FontWeight="SemiBold" Margin="0,0,0,2"/>
                 <TextBox x:Name="TxtMapName" Style="{StaticResource Win10TextBox}" Text="Nuevo Mapa W3 Studio" Padding="5,3" Margin="0,0,0,8"/>
@@ -27,38 +27,40 @@
                 <Grid Margin="0,0,0,8">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="10"/>
+                        <ColumnDefinition Width="8"/>
                         <ColumnDefinition Width="*"/>
                     </Grid.ColumnDefinitions>
                     <StackPanel Grid.Column="0">
-                        <TextBlock Text="Tamaño de Terreno (Celdas):" FontWeight="SemiBold" Margin="0,0,0,2"/>
-                        <ComboBox x:Name="CmbMapSize" SelectedIndex="1">
-                            <ComboBoxItem Content="64 × 64 (Muy Pequeño)" Tag="64"/>
-                            <ComboBoxItem Content="96 × 96 (Pequeño / 1v1)" Tag="96"/>
-                            <ComboBoxItem Content="128 × 128 (Mediano / 2v2)" Tag="128"/>
-                            <ComboBoxItem Content="160 × 160 (Grande)" Tag="160"/>
-                            <ComboBoxItem Content="192 × 192 (Muy Grande / RPG)" Tag="192"/>
-                            <ComboBoxItem Content="256 × 256 (Máximo Clásico)" Tag="256"/>
-                        </ComboBox>
+                        <TextBlock Text="Ancho (Celdas X):" FontWeight="SemiBold" Margin="0,0,0,2"/>
+                        <ComboBox x:Name="CmbMapWidth" SelectionChanged="CmbDimensions_SelectionChanged"/>
                     </StackPanel>
                     <StackPanel Grid.Column="2">
-                        <TextBlock Text="Tileset (Ambientación):" FontWeight="SemiBold" Margin="0,0,0,2"/>
-                        <ComboBox x:Name="CmbTileset" SelectedIndex="0">
-                            <ComboBoxItem Content="Lordaeron Summer (L)" Tag="L"/>
-                            <ComboBoxItem Content="Ashenvale (A)" Tag="A"/>
-                            <ComboBoxItem Content="Barrens (B)" Tag="B"/>
-                            <ComboBoxItem Content="Northrend (N)" Tag="N"/>
-                            <ComboBoxItem Content="Felwood (F)" Tag="F"/>
-                            <ComboBoxItem Content="Village (V)" Tag="V"/>
-                            <ComboBoxItem Content="Cityscape (Y)" Tag="Y"/>
-                            <ComboBoxItem Content="Icecrown Glacier (I)" Tag="I"/>
-                        </ComboBox>
+                        <TextBlock Text="Alto (Celdas Y):" FontWeight="SemiBold" Margin="0,0,0,2"/>
+                        <ComboBox x:Name="CmbMapHeight" SelectionChanged="CmbDimensions_SelectionChanged"/>
                     </StackPanel>
                 </Grid>
 
-                <TextBlock Text="Nivel Base Inicial:" FontWeight="SemiBold" Margin="0,0,0,2"/>
+                <Grid Margin="0,0,0,8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="1.5*"/>
+                        <ColumnDefinition Width="8"/>
+                        <ColumnDefinition Width="1*"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0">
+                        <TextBlock Text="Tileset (18 Ambientaciones Oficiales):" FontWeight="SemiBold" Margin="0,0,0,2"/>
+                        <ComboBox x:Name="CmbTileset"/>
+                    </StackPanel>
+                    <StackPanel Grid.Column="2">
+                        <TextBlock Text="Capa Base (0..14):" FontWeight="SemiBold" Margin="0,0,0,2"/>
+                        <ComboBox x:Name="CmbBaseCliffLayer"/>
+                    </StackPanel>
+                </Grid>
+
+                <TextBlock x:Name="TxtDimensionsSummary" Text="Área total: 96 × 96 = 9.216 celdas (Estándar 1.27b)" FontSize="11" Foreground="{DynamicResource ThemeTextMuted}" Margin="0,0,0,8"/>
+
+                <TextBlock Text="Superficie Inicial:" FontWeight="SemiBold" Margin="0,0,0,2"/>
                 <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
-                    <RadioButton x:Name="RadGroundPlain" Content="Tierra Plana (Nivel 2)" IsChecked="True" GroupName="BaseTerrain" Foreground="{DynamicResource Win10Text}" Margin="0,0,16,0"/>
+                    <RadioButton x:Name="RadGroundPlain" Content="Tierra Plana" IsChecked="True" GroupName="BaseTerrain" Foreground="{DynamicResource Win10Text}" Margin="0,0,16,0"/>
                     <RadioButton x:Name="RadDeepWater" Content="Agua Profunda (Oceánico)" GroupName="BaseTerrain" Foreground="{DynamicResource Win10Text}"/>
                 </StackPanel>
 
@@ -90,4 +92,3 @@
         </StackPanel>
     </Grid>
 </Window>
-

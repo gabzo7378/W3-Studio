@@ -349,5 +349,29 @@ public static class TerrainOperationsService
         project.HasTerrainEdits = true;
         project.RawMpqFiles["war3map.w3e"] = t.RawW3eBytes;
     }
+
+    /// <summary>
+    /// Counts how many terrain corners use each ground texture index (0..15) in war3map.w3e.
+    /// </summary>
+    public static int[] CountGroundTileUsage(MapProject project)
+    {
+        var counts = new int[16];
+        var t = project?.Terrain;
+        var raw = t?.RawW3eBytes;
+        if (t == null || raw == null)
+            return counts;
+
+        int headerLen = TerrainBrushService.GetW3eCornerDataOffset(raw);
+        int totalCorners = t.GridWidth * t.GridHeight;
+        if (headerLen < 0 || totalCorners <= 0 || raw.Length < headerLen + totalCorners * 7)
+            return counts;
+
+        for (int i = 0; i < totalCorners; i++)
+        {
+            int texIdx = raw[headerLen + i * 7 + 4] & 0x0F;
+            counts[texIdx]++;
+        }
+        return counts;
+    }
 }
 

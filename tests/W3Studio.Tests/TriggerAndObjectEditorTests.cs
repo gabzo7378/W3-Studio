@@ -613,4 +613,112 @@ public class TriggerAndObjectEditorTests : IDisposable
         var res = await compiler.ValidateAndCompileAsync(project.RawMapScript, new WorkspaceSettings(), "MeleeRenameTest.w3m");
         Assert.True(res.Success, string.Join("\n", res.Diagnostics.Select(d => $"{d.DisplayLine}: {d.Message}")));
     }
+
+    [Fact]
+    public void JassAutoNullService_NullsLocalHandlesBeforeReturnAndEndfunction_AndRespectsNoNullDirective()
+    {
+        const string sampleScript = """
+            globals
+                integer udg_count = 0
+            endglobals
+
+            function DoWork takes nothing returns nothing
+                local unit u = GetTriggerUnit()
+                local location loc = GetUnitLoc(u)
+                local integer n = 5
+                local unit array arr
+                call RemoveLocation(loc)
+                set loc = null
+            endfunction
+
+            function FindHero takes nothing returns unit
+                local unit h = GetTriggerUnit()
+                if h == null then
+                    return null
+                endif
+                return h
+            endfunction
+            """;
+
+        var applied = JassAutoNullService.Apply(sampleScript);
+        Assert.False(applied.SkippedByDirective);
+        Assert.Equal(2, applied.FunctionsUpdated);
+        Assert.True(applied.NullStatementsAdded >= 2);
+        // 'u' must be nulled before endfunction, 'loc' was already nulled so not duplicated, 'n' & 'arr' untouched
+        Assert.Contains("set u = null", applied.Script);
+        Assert.DoesNotContain("set n = null", applied.Script);
+        Assert.DoesNotContain("set arr = null", applied.Script);
+        // 'return h' uses typed temp global so local 'h' is safely nulled before returning
+        Assert.Contains("unit w3s__autonull_ret_unit = null", applied.Script);
+        Assert.Contains("set w3s__autonull_ret_unit = h", applied.Script);
+        Assert.Contains("set h = null", applied.Script);
+        Assert.Contains("return w3s__autonull_ret_unit", applied.Script);
+
+        // Opt-out directive '// @nonull' leaves script completely untouched
+        var optedOut = JassAutoNullService.Apply("// @nonull\n" + sampleScript);
+        Assert.True(optedOut.SkippedByDirective);
+        Assert.Equal(0, optedOut.NullStatementsAdded);
+        Assert.Equal("// @nonull\n" + sampleScript, optedOut.Script);
+    }
+
+    [Fact]
+    public void TriggerSearchService_SearchesAndReplacesAcrossAllScopesWithCaseWholeWordAndRegex()
+    {
+        var project = new MapProject();
+        var t1 = new TriggerNode
+        {
+            Name = "HeroSpell",
+            Kind = TriggerNodeKind.CustomTextTrigger,
+            CategoryId = 1,
+            CategoryName = "Spells",
+            Code = "function CastSpell takes nothing returns nothing\n    call Foo(12)\n    call FooBar(34)\nendfunction"
+        };
+        var t2 = new TriggerNode
+        {
+            Name = "CreepAI",
+            Kind = TriggerNodeKind.CustomTextTrigger,
+            CategoryId = 2,
+            CategoryName = "AI",
+            Code = "function Think takes nothing returns nothing\n    call foo(56)\nendfunction"
+        };
+        project.AllTriggerNodes.Add(t1);
+        project.AllTriggerNodes.Add(t2);
+
+        // 1. AllMap + WholeWord (case-insensitive): finds Foo(12) and foo(56), skips FooBar(34)
+        var allMatches = TriggerSearchService.Search(
+            project,
+            t1,
+            new TriggerSearchOptions("foo", MatchCase: false, WholeWord: true, UseRegex: false, Scope: TriggerSearchScope.AllMap),
+            out var err1);
+        Assert.Null(err1);
+        Assert.Equal(2, allMatches.Count);
+
+        // 2. CurrentCategory + MatchCase: finds only Foo(12) inside Spells
+        var catMatches = TriggerSearchService.Search(
+            project,
+            t1,
+            new TriggerSearchOptions("Foo", MatchCase: true, WholeWord: true, UseRegex: false, Scope: TriggerSearchScope.CurrentCategory),
+            out var err2);
+        Assert.Null(err2);
+        Assert.Single(catMatches);
+        Assert.Equal("HeroSpell", catMatches[0].TriggerName);
+        Assert.Equal(2, catMatches[0].LineNumber);
+
+        // 3. ReplaceAll with Regex capture group across AllMap
+        int replaced = TriggerSearchService.ReplaceAll(
+            project,
+            t1,
+            new TriggerSearchOptions(@"foo\((\d+)\)", MatchCase: false, WholeWord: false, UseRegex: true, Scope: TriggerSearchScope.AllMap),
+            "Bar($1)",
+            out int touched,
+            out var err3);
+        Assert.Null(err3);
+        Assert.Equal(2, replaced);
+        Assert.Equal(2, touched);
+        Assert.Contains("call Bar(12)", t1.Code);
+        Assert.Contains("call FooBar(34)", t1.Code);
+        Assert.Contains("call Bar(56)", t2.Code);
+        Assert.True(t1.IsModified);
+        Assert.True(t2.IsModified);
+    }
 }

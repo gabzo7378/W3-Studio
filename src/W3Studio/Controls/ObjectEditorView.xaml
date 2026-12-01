@@ -62,8 +62,11 @@
                             <TextBlock x:Name="TxtBtnResetField" Text="Restaurar Campo" VerticalAlignment="Center"/>
                         </StackPanel>
                     </Button>
-                    <Button x:Name="BtnAutoFillLevels" Style="{StaticResource Win10ClassicButton}" Margin="0,0,8,0" ToolTip="Auto-rellenar todos los niveles de un campo numérico (Habilidades / Mejoras)" Click="BtnAutoFillLevels_Click">
+                    <Button x:Name="BtnAutoFillLevels" Style="{StaticResource Win10ClassicButton}" Margin="0,0,4,0" ToolTip="Auto-rellenar todos los niveles de un campo numérico (Habilidades / Mejoras)" Click="BtnAutoFillLevels_Click">
                         <TextBlock x:Name="TxtBtnAutoFill" Text="Auto-Fill Niveles..." VerticalAlignment="Center"/>
+                    </Button>
+                    <Button x:Name="BtnTooltipStudio" Style="{StaticResource Win10ClassicButton}" Margin="0,0,8,0" ToolTip="Abrir Estudio de Colorizer, Degradados RGB, Tooltips y Grilla Hotkeys QWER (4×3)" Click="BtnTooltipStudio_Click">
+                        <TextBlock Text="🎨 Colorizer &amp; Hotkeys QWER..." VerticalAlignment="Center"/>
                     </Button>
                 </StackPanel>
             </DockPanel>
@@ -285,8 +288,18 @@
                             <UniformGrid Grid.Column="0" x:Name="GridCommandCard" Columns="4" Rows="3" Width="136" Height="102" Background="#181818" Margin="0,0,10,0"/>
 
                             <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                <TextBlock x:Name="TxtCardPosInfo" Text="Button Pos: (0, 0)" FontWeight="Bold" Margin="0,0,0,4"/>
-                                <TextBlock x:Name="TxtCardHotkeyInfo" Text="Hotkey: -" Margin="0,0,0,4"/>
+                                <TextBlock x:Name="TxtCardPosInfo" Text="Button Pos: (0, 0)" FontWeight="Bold" Margin="0,0,0,3"/>
+                                <DockPanel Margin="0,0,0,4">
+                                    <Button x:Name="BtnQuickAutoQwer"
+                                            DockPanel.Dock="Right"
+                                            Content="⚡ Auto QWER"
+                                            Style="{StaticResource Win10ClassicButton}"
+                                            Padding="6,1"
+                                            FontSize="10.5"
+                                            ToolTip="Asignar tecla rápida QWER/ASDF/ZXCV según la casilla (X,Y) actual y formatear el Tooltip Básico"
+                                            Click="BtnQuickAutoQwer_Click"/>
+                                    <TextBlock x:Name="TxtCardHotkeyInfo" Text="Hotkey: -" VerticalAlignment="Center"/>
+                                </DockPanel>
                                 <TextBlock Text="Ruta de Icono (.blp):" FontSize="11" Foreground="{DynamicResource ThemeTextMuted}"/>
                                 <DockPanel Margin="0,2,0,0">
                                     <Button DockPanel.Dock="Right" Content="🎨" Width="26" Height="22" Margin="3,0,0,0" Style="{StaticResource Win10ClassicButton}" ToolTip="Editar o crear con Icon Manager" Click="BtnEditIconInManager_Click"/>
@@ -419,8 +432,16 @@
                         </StackPanel>
                     </Border>
 
-                    <TextBlock Text="Tooltip Básico (utip / atp1 / itip):" FontSize="11" FontWeight="SemiBold"/>
-                    <TextBox x:Name="TxtTooltipBasic" Style="{StaticResource Win10TextBox}" Margin="0,2,0,6" TextChanged="TxtTooltipBasic_TextChanged"/>
+                    <DockPanel Margin="0,0,0,2">
+                        <Button DockPanel.Dock="Right"
+                                Content="✨ Estudio Colorizer / Degradados"
+                                Style="{StaticResource Win10ClassicButton}"
+                                Padding="6,1"
+                                FontSize="10.5"
+                                Click="BtnTooltipStudio_Click"/>
+                        <TextBlock Text="Tooltip Básico (utip / atp1 / itip):" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                    </DockPanel>
+                    <TextBox x:Name="TxtTooltipBasic" Style="{StaticResource Win10TextBox}" Margin="0,0,0,6" TextChanged="TxtTooltipBasic_TextChanged"/>
 
                     <TextBlock Text="Tooltip Extendido (utub / aub1 / iutp):" FontSize="11" FontWeight="SemiBold"/>
                     <TextBox x:Name="TxtTooltipExtended"

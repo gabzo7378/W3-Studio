@@ -47,6 +47,8 @@ public partial class WorldMap3DViewportControl : UserControl
     public event Action<int, float, float>? CameraTargetMoved;
     public event Action<float, float, float, float, float[]>? CameraViewChanged;
     public event Action? PlacementCancelled;
+    public event Action<float, float, float>? CursorMoved;
+    public event Action<float, float, float, bool>? CopyCoordsRequested;
     private TaskCompletionSource<W3MapCamera?>? _captureCameraTcs;
 
     public WorldMap3DViewportControl()
@@ -410,6 +412,21 @@ public partial class WorldMap3DViewportControl : UserControl
                 var kind = root.GetProperty("kind").GetString() ?? "unit";
                 int cnum = root.GetProperty("creationNumber").GetInt32();
                 EntityPropertiesRequested?.Invoke(kind, cnum);
+            }
+            else if (msgType == "cursor_moved")
+            {
+                float wx = (float)root.GetProperty("wx").GetDouble();
+                float wy = (float)root.GetProperty("wy").GetDouble();
+                float wz = root.TryGetProperty("wz", out var zProp) ? (float)zProp.GetDouble() : 0f;
+                CursorMoved?.Invoke(wx, wy, wz);
+            }
+            else if (msgType == "copy_coords_request")
+            {
+                float wx = (float)root.GetProperty("wx").GetDouble();
+                float wy = (float)root.GetProperty("wy").GetDouble();
+                float wz = root.TryGetProperty("wz", out var zProp) ? (float)zProp.GetDouble() : 0f;
+                bool includeZ = root.TryGetProperty("includeZ", out var izProp) && izProp.GetBoolean();
+                CopyCoordsRequested?.Invoke(wx, wy, wz, includeZ);
             }
             else if (msgType == "entities_moved" && root.TryGetProperty("entities", out var mvArr) && mvArr.ValueKind == JsonValueKind.Array)
             {

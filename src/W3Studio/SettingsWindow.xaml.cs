@@ -48,6 +48,8 @@ public partial class SettingsWindow : Window
 
         // Preferencias del Editor
         ChkAutoSaveBeforeTest.IsChecked = _settings.AutoSaveBeforeTest;
+        ChkSmartFastSave.IsChecked = _settings.EnableSmartFastSave;
+        ChkAutoNullLocals.IsChecked = _settings.EnableAutoNullLocals;
         ChkShowGridByDefault.IsChecked = _settings.ShowGridByDefault;
         ChkOpenModulesSeparateWindows.IsChecked = _settings.OpenModulesInSeparateWindows;
         ChkSafeWpfRendering.IsChecked = _settings.UseSafeWpfSoftwareRendering;
@@ -91,6 +93,12 @@ public partial class SettingsWindow : Window
         if (ChkAutoSaveBeforeTest != null) ChkAutoSaveBeforeTest.Content = LocalizationService.L(
             "Guardar mapa automáticamente antes de Probar (F9)",
             "Auto-save map before Test Map (F9)");
+        if (ChkSmartFastSave != null) ChkSmartFastSave.Content = LocalizationService.L(
+            "Guardado rápido inteligente (si solo editaste terreno/objetos/imports, omite recompilar JassHelper)",
+            "Smart Fast Save (skip JassHelper compile when only terrain/objects/imports changed)");
+        if (ChkAutoNullLocals != null) ChkAutoNullLocals.Content = LocalizationService.L(
+            "Auto-Null anti-leaks en compilación (inserta 'set x = null' en locales handle sin alterar tus triggers; '// @nonull' lo desactiva)",
+            "Auto-Null local handles on compile (injects 'set x = null' without modifying source triggers; '// @nonull' opts out)");
         if (ChkShowGridByDefault != null) ChkShowGridByDefault.Content = LocalizationService.L(
             "Mostrar cuadrícula de terreno por defecto",
             "Show terrain grid by default");
@@ -206,6 +214,8 @@ public partial class SettingsWindow : Window
         _settings.WindowedMode = ChkWindowed.IsChecked == true;
         _settings.AdditionalLaunchArgs = TxtExtraArgs.Text.Trim();
         _settings.AutoSaveBeforeTest = ChkAutoSaveBeforeTest.IsChecked == true;
+        _settings.EnableSmartFastSave = ChkSmartFastSave.IsChecked == true;
+        _settings.EnableAutoNullLocals = ChkAutoNullLocals.IsChecked == true;
         _settings.ShowGridByDefault = ChkShowGridByDefault.IsChecked == true;
         _settings.OpenModulesInSeparateWindows = ChkOpenModulesSeparateWindows.IsChecked == true;
         _settings.UseSafeWpfSoftwareRendering = ChkSafeWpfRendering.IsChecked == true;

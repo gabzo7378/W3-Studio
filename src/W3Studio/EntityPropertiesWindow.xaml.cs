@@ -104,7 +104,16 @@ public partial class EntityPropertiesWindow : Window
 
             TxtPosX.Text = u.X.ToString("0.##", CultureInfo.InvariantCulture);
             TxtPosY.Text = u.Y.ToString("0.##", CultureInfo.InvariantCulture);
+            TxtPosZ.Text = u.Z.ToString("0.##", CultureInfo.InvariantCulture);
+            float syU = u.ScaleY > 0 ? u.ScaleY : u.Scale;
+            float szU = u.ScaleZ > 0 ? u.ScaleZ : u.Scale;
+            bool uniU = MathF.Abs(u.Scale - syU) < 0.001f && MathF.Abs(u.Scale - szU) < 0.001f;
+            ChkUniformScale.IsChecked = uniU;
             TxtScale.Text = u.Scale.ToString("0.##", CultureInfo.InvariantCulture);
+            TxtScaleY.Text = syU.ToString("0.##", CultureInfo.InvariantCulture);
+            TxtScaleZ.Text = szU.ToString("0.##", CultureInfo.InvariantCulture);
+            TxtScaleY.IsEnabled = !uniU;
+            TxtScaleZ.IsEnabled = !uniU;
             TxtAngle.Text = u.AngleDegrees.ToString("0.##", CultureInfo.InvariantCulture);
 
             if (_archetype.IsItem)
@@ -277,7 +286,16 @@ public partial class EntityPropertiesWindow : Window
             TxtDoodadVariation.Text = d.Variation.ToString(CultureInfo.InvariantCulture);
             TxtPosX.Text = d.X.ToString("0.##", CultureInfo.InvariantCulture);
             TxtPosY.Text = d.Y.ToString("0.##", CultureInfo.InvariantCulture);
+            TxtPosZ.Text = d.Z.ToString("0.##", CultureInfo.InvariantCulture);
+            float syD = d.ScaleY > 0 ? d.ScaleY : d.Scale;
+            float szD = d.ScaleZ > 0 ? d.ScaleZ : d.Scale;
+            bool uniD = MathF.Abs(d.Scale - syD) < 0.001f && MathF.Abs(d.Scale - szD) < 0.001f;
+            ChkUniformScale.IsChecked = uniD;
             TxtScale.Text = d.Scale.ToString("0.##", CultureInfo.InvariantCulture);
+            TxtScaleY.Text = syD.ToString("0.##", CultureInfo.InvariantCulture);
+            TxtScaleZ.Text = szD.ToString("0.##", CultureInfo.InvariantCulture);
+            TxtScaleY.IsEnabled = !uniD;
+            TxtScaleZ.IsEnabled = !uniD;
             ExpAdvancedPos.IsExpanded = true;
         }
     }
@@ -469,6 +487,26 @@ public partial class EntityPropertiesWindow : Window
         RefreshSetItemsList();
     }
 
+    private void ChkUniformScale_Changed(object sender, RoutedEventArgs e)
+    {
+        if (TxtScaleY == null || TxtScaleZ == null) return;
+        bool uniform = ChkUniformScale.IsChecked == true;
+        TxtScaleY.IsEnabled = !uniform;
+        TxtScaleZ.IsEnabled = !uniform;
+        if (uniform && TxtScale != null)
+        {
+            TxtScaleY.Text = TxtScale.Text;
+            TxtScaleZ.Text = TxtScale.Text;
+        }
+    }
+
+    private void TxtScale_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_isInitializing || ChkUniformScale?.IsChecked != true) return;
+        if (TxtScaleY != null) TxtScaleY.Text = TxtScale.Text;
+        if (TxtScaleZ != null) TxtScaleZ.Text = TxtScale.Text;
+    }
+
     private void BtnOk_Click(object sender, RoutedEventArgs e)
     {
         var inv = CultureInfo.InvariantCulture;
@@ -489,11 +527,15 @@ public partial class EntityPropertiesWindow : Window
 
             if (float.TryParse(TxtPosX.Text.Replace(',', '.'), NumberStyles.Float, inv, out var px)) u.X = px;
             if (float.TryParse(TxtPosY.Text.Replace(',', '.'), NumberStyles.Float, inv, out var py)) u.Y = py;
+            if (float.TryParse(TxtPosZ.Text.Replace(',', '.'), NumberStyles.Float, inv, out var pz)) u.Z = pz;
             if (float.TryParse(TxtScale.Text.Replace(',', '.'), NumberStyles.Float, inv, out var sc) && sc > 0)
             {
-                u.Scale = sc;
-                u.ScaleY = sc;
-                u.ScaleZ = sc;
+                float sy = ChkUniformScale.IsChecked == true || !float.TryParse(TxtScaleY.Text.Replace(',', '.'), NumberStyles.Float, inv, out var parsedSy) ? sc : parsedSy;
+                float sz = ChkUniformScale.IsChecked == true || !float.TryParse(TxtScaleZ.Text.Replace(',', '.'), NumberStyles.Float, inv, out var parsedSz) ? sc : parsedSz;
+                var clamped = PlacementTransformHelper.ClampNonUniformScale(sc, sy, sz);
+                u.Scale = clamped.ScaleX;
+                u.ScaleY = clamped.ScaleY;
+                u.ScaleZ = clamped.ScaleZ;
             }
 
             if (_archetype?.IsGoldMine == true)
@@ -506,7 +548,7 @@ public partial class EntityPropertiesWindow : Window
                 if (PnlUnitHpRow.Visibility == Visibility.Visible &&
                     int.TryParse(TxtUnitHp.Text.Trim(), NumberStyles.Integer, inv, out var hp))
                 {
-                    u.HP = (_originalUnitHp < 0 && hp == 100) ? -1 : Math.Clamp(hp, 1, 10000);
+                    u.HP = (_originalUnitHp < 0 && hp == 100) ? -1 : Math.Clamp(hp, 1, 1000000);
                 }
 
                 if (PnlUnitMpRow.Visibility == Visibility.Visible &&
@@ -531,7 +573,7 @@ public partial class EntityPropertiesWindow : Window
                     if (_archetype?.IsHero == true)
                     {
                         if (int.TryParse(TxtHeroLevel.Text.Trim(), NumberStyles.Integer, inv, out var lvl))
-                            u.Level = Math.Clamp(lvl, 1, 100);
+                            u.Level = Math.Clamp(lvl, 1, 10000);
 
                         if (ChkUseDefaultAttrs.IsChecked == true)
                         {
@@ -568,11 +610,15 @@ public partial class EntityPropertiesWindow : Window
             if (double.TryParse(TxtAngle.Text.Replace(',', '.'), NumberStyles.Float, inv, out var ang)) d.AngleDegrees = ang;
             if (float.TryParse(TxtPosX.Text.Replace(',', '.'), NumberStyles.Float, inv, out var px)) d.X = px;
             if (float.TryParse(TxtPosY.Text.Replace(',', '.'), NumberStyles.Float, inv, out var py)) d.Y = py;
+            if (float.TryParse(TxtPosZ.Text.Replace(',', '.'), NumberStyles.Float, inv, out var pz)) d.Z = pz;
             if (float.TryParse(TxtScale.Text.Replace(',', '.'), NumberStyles.Float, inv, out var sc) && sc > 0)
             {
-                d.Scale = sc;
-                d.ScaleY = sc;
-                d.ScaleZ = sc;
+                float sy = ChkUniformScale.IsChecked == true || !float.TryParse(TxtScaleY.Text.Replace(',', '.'), NumberStyles.Float, inv, out var parsedSy) ? sc : parsedSy;
+                float sz = ChkUniformScale.IsChecked == true || !float.TryParse(TxtScaleZ.Text.Replace(',', '.'), NumberStyles.Float, inv, out var parsedSz) ? sc : parsedSz;
+                var clamped = PlacementTransformHelper.ClampNonUniformScale(sc, sy, sz);
+                d.Scale = clamped.ScaleX;
+                d.ScaleY = clamped.ScaleY;
+                d.ScaleZ = clamped.ScaleZ;
             }
             if (int.TryParse(TxtDoodadVariation.Text.Trim(), NumberStyles.Integer, inv, out var varIdx)) d.Variation = Math.Max(0, varIdx);
             if (d.IsDestructible && byte.TryParse(TxtDoodadLife.Text.Trim(), NumberStyles.Integer, inv, out var life)) d.Life = Math.Clamp(life, (byte)0, (byte)100);

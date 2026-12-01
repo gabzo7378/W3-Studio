@@ -1,0 +1,310 @@
+<Window x:Class="W3Studio.AiEditorWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Editor de Inteligencia Artificial (war3map.wai + Compilador common.ai — F8)"
+        Icon="pack://application:,,,/Assets/W3Studio.ico"
+        Width="1040" Height="670"
+        MinWidth="860" MinHeight="540"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource Win10WindowBg}"
+        Foreground="{DynamicResource Win10Text}"
+        FontFamily="Segoe UI"
+        FontSize="12">
+
+    <Grid Margin="10">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- BARRA SUPERIOR -->
+        <Border Grid.Row="0" Background="{DynamicResource Win10PanelBg}" BorderBrush="{DynamicResource Win10Border}" BorderThickness="1" Padding="8,6" Margin="0,0,0,8">
+            <DockPanel>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button Content="📂 Abrir .wai..." Style="{StaticResource Win10ClassicButton}" Padding="8,3" Margin="0,0,5,0" Click="BtnLoadWaiFile_Click"/>
+                    <Button Content="💾 Exportar .wai..." Style="{StaticResource Win10ClassicButton}" Padding="8,3" Margin="0,0,5,0" Click="BtnSaveWaiFile_Click"/>
+                    <Button Content="⚡ Plantilla de Raza" Style="{StaticResource Win10ClassicButton}" Padding="8,3" Click="BtnApplyRacePreset_Click"/>
+                </StackPanel>
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock Text="EDITOR DE INTELIGENCIA ARTIFICIAL (war3map.wai v2 + Compilador JASS .ai)" FontWeight="Bold" Foreground="{DynamicResource ThemeAccentText}"/>
+                    <TextBlock Text="Diseña prioridades de construcción, héroes y oleadas de ataque y compílalos a un script common.ai jugable en 1.27b." FontSize="11" Foreground="{DynamicResource ThemeTextMuted}"/>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+
+        <!-- PESTAÑAS DEL AI EDITOR -->
+        <TabControl x:Name="TabsAi" Grid.Row="1" SelectionChanged="TabsAi_SelectionChanged">
+
+            <!-- 1. GENERAL, ECONOMÍA Y HÉROES -->
+            <TabItem Header="  ⚙ General, Economía y Héroes  ">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="10">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="12"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+
+                        <!-- IZQUIERDA: IDENTIDAD Y BANDERAS -->
+                        <StackPanel Grid.Column="0">
+                            <TextBlock Text="1. IDENTIDAD Y RAZA" FontWeight="Bold" FontSize="11" Foreground="{DynamicResource ThemeAccentText}" Margin="0,0,0,6"/>
+                            <Grid Margin="0,0,0,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="1.5*"/>
+                                    <ColumnDefinition Width="8"/>
+                                    <ColumnDefinition Width="1*"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0">
+                                    <TextBlock Text="Nombre de la IA:" FontSize="11" FontWeight="SemiBold"/>
+                                    <TextBox x:Name="TxtAiName" Style="{StaticResource Win10TextBox}" Text="IA Alianza"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="2">
+                                    <TextBlock Text="Raza Base:" FontSize="11" FontWeight="SemiBold"/>
+                                    <ComboBox x:Name="CmbAiRace" SelectedIndex="0">
+                                        <ComboBoxItem Content="Human" Tag="Human"/>
+                                        <ComboBoxItem Content="Orc" Tag="Orc"/>
+                                        <ComboBoxItem Content="Undead" Tag="Undead"/>
+                                        <ComboBoxItem Content="NightElf" Tag="NightElf"/>
+                                        <ComboBoxItem Content="Custom" Tag="Custom"/>
+                                    </ComboBox>
+                                </StackPanel>
+                            </Grid>
+
+                            <TextBlock Text="2. COMPORTAMIENTO TÁCTICO (common.ai)" FontWeight="Bold" FontSize="11" Foreground="{DynamicResource ThemeAccentText}" Margin="0,0,0,6"/>
+                            <Border Background="{DynamicResource Win10PanelBg}" BorderBrush="{DynamicResource Win10Border}" BorderThickness="1" Padding="8">
+                                <UniformGrid Columns="2">
+                                    <CheckBox x:Name="ChkAiMelee" Content="IA Melee Estándar" Margin="0,2"/>
+                                    <CheckBox x:Name="ChkAiDefendUsers" Content="Defender Aliados" IsChecked="True" Margin="0,2"/>
+                                    <CheckBox x:Name="ChkAiRandomPaths" Content="Rutas Aleatorias" Margin="0,2"/>
+                                    <CheckBox x:Name="ChkAiTargetHeroes" Content="Priorizar Héroes Enemigos" IsChecked="True" Margin="0,2"/>
+                                    <CheckBox x:Name="ChkAiRepair" Content="Peones Reparan Estructuras" IsChecked="True" Margin="0,2"/>
+                                    <CheckBox x:Name="ChkAiHeroesFlee" Content="Héroes Huyen si Heridos" IsChecked="True" Margin="0,2"/>
+                                    <CheckBox x:Name="ChkAiUnitsFlee" Content="Unidades Huyen si Heridas" IsChecked="True" Margin="0,2"/>
+                                    <CheckBox x:Name="ChkAiGroupsFlee" Content="Grupos se Retiran" Margin="0,2"/>
+                                    <CheckBox x:Name="ChkAiNoMercy" Content="Sin Piedad (Atacar Débiles)" Margin="0,2"/>
+                                    <CheckBox x:Name="ChkAiIgnoreInjured" Content="Ignorar Tropas Heridas" Margin="0,2"/>
+                                    <CheckBox x:Name="ChkAiTakeItems" Content="Héroes Recogen Ítems" IsChecked="True" Margin="0,2"/>
+                                    <CheckBox x:Name="ChkAiBuyItems" Content="Héroes Compran Ítems" IsChecked="True" Margin="0,2"/>
+                                    <CheckBox x:Name="ChkAiSlowHarvest" Content="Recolección Lenta (Campaña)" Margin="0,2"/>
+                                    <CheckBox x:Name="ChkAiSmartArtillery" Content="Artillería Inteligente" IsChecked="True" Margin="0,2"/>
+                                </UniformGrid>
+                            </Border>
+                        </StackPanel>
+
+                        <!-- DERECHA: ECONOMÍA Y HÉROES -->
+                        <StackPanel Grid.Column="2">
+                            <TextBlock Text="3. RECOLECCIÓN Y BASE PRINCIPAL (RAWCODES)" FontWeight="Bold" FontSize="11" Foreground="{DynamicResource ThemeAccentText}" Margin="0,0,0,6"/>
+                            <Border Background="{DynamicResource Win10PanelBg}" BorderBrush="{DynamicResource Win10Border}" BorderThickness="1" Padding="8" Margin="0,0,0,10">
+                                <UniformGrid Columns="3">
+                                    <StackPanel Margin="0,0,6,6">
+                                        <TextBlock Text="Ayuntamiento:" FontSize="10.5"/>
+                                        <TextBox x:Name="TxtAiBaseBldg" Style="{StaticResource Win10TextBox}" MaxLength="4" FontFamily="Consolas"/>
+                                    </StackPanel>
+                                    <StackPanel Margin="0,0,6,6">
+                                        <TextBlock Text=" Trabajador Oro:" FontSize="10.5"/>
+                                        <TextBox x:Name="TxtAiGoldWorker" Style="{StaticResource Win10TextBox}" MaxLength="4" FontFamily="Consolas"/>
+                                    </StackPanel>
+                                    <StackPanel Margin="0,0,0,6">
+                                        <TextBlock Text="Peones Oro:" FontSize="10.5"/>
+                                        <TextBox x:Name="TxtAiGoldCount" Style="{StaticResource Win10TextBox}"/>
+                                    </StackPanel>
+                                    <StackPanel Margin="0,0,6,0">
+                                        <TextBlock Text="Edificio Mina:" FontSize="10.5"/>
+                                        <TextBox x:Name="TxtAiMineBldg" Style="{StaticResource Win10TextBox}" MaxLength="4" FontFamily="Consolas"/>
+                                    </StackPanel>
+                                    <StackPanel Margin="0,0,6,0">
+                                        <TextBlock Text="Trabajador Madera:" FontSize="10.5"/>
+                                        <TextBox x:Name="TxtAiWoodWorker" Style="{StaticResource Win10TextBox}" MaxLength="4" FontFamily="Consolas"/>
+                                    </StackPanel>
+                                    <StackPanel>
+                                        <TextBlock Text="Peones Madera:" FontSize="10.5"/>
+                                        <TextBox x:Name="TxtAiWoodCount" Style="{StaticResource Win10TextBox}"/>
+                                    </StackPanel>
+                                </UniformGrid>
+                            </Border>
+
+                            <TextBlock Text="4. HÉROES Y HABILIDADES NIVELES 1..10 (CSV DE RAWCODES)" FontWeight="Bold" FontSize="11" Foreground="{DynamicResource ThemeAccentText}" Margin="0,0,0,6"/>
+                            <Border Background="{DynamicResource Win10PanelBg}" BorderBrush="{DynamicResource Win10Border}" BorderThickness="1" Padding="8">
+                                <StackPanel>
+                                    <DockPanel Margin="0,0,0,5">
+                                        <TextBlock Text="Héroe 1:" Width="58" VerticalAlignment="Center" FontSize="11"/>
+                                        <TextBox x:Name="TxtHero1Raw" Width="52" MaxLength="4" FontFamily="Consolas" Style="{StaticResource Win10TextBox}" Margin="0,0,6,0"/>
+                                        <TextBox x:Name="TxtHero1Skills" Style="{StaticResource Win10TextBox}" FontFamily="Consolas" ToolTip="10 rawcodes separados por coma para niveles 1..10"/>
+                                    </DockPanel>
+                                    <DockPanel Margin="0,0,0,5">
+                                        <TextBlock Text="Héroe 2:" Width="58" VerticalAlignment="Center" FontSize="11"/>
+                                        <TextBox x:Name="TxtHero2Raw" Width="52" MaxLength="4" FontFamily="Consolas" Style="{StaticResource Win10TextBox}" Margin="0,0,6,0"/>
+                                        <TextBox x:Name="TxtHero2Skills" Style="{StaticResource Win10TextBox}" FontFamily="Consolas"/>
+                                    </DockPanel>
+                                    <DockPanel>
+                                        <TextBlock Text="Héroe 3:" Width="58" VerticalAlignment="Center" FontSize="11"/>
+                                        <TextBox x:Name="TxtHero3Raw" Width="52" MaxLength="4" FontFamily="Consolas" Style="{StaticResource Win10TextBox}" Margin="0,0,6,0"/>
+                                        <TextBox x:Name="TxtHero3Skills" Style="{StaticResource Win10TextBox}" FontFamily="Consolas"/>
+                                    </DockPanel>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </Grid>
+                </ScrollViewer>
+            </TabItem>
+
+            <!-- 2. ORDEN DE CONSTRUCCIÓN Y ENTRENAMIENTO -->
+            <TabItem Header="  🏗 Construcción, Unidades y Mejoras  ">
+                <Grid Margin="10">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+
+                    <WrapPanel Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,8">
+                        <ComboBox x:Name="CmbBuildKind" Width="110" SelectedIndex="0" Margin="0,0,6,0">
+                            <ComboBoxItem Content="Building"/>
+                            <ComboBoxItem Content="Unit"/>
+                            <ComboBoxItem Content="Upgrade"/>
+                        </ComboBox>
+                        <TextBox x:Name="TxtBuildRaw" Width="62" MaxLength="4" FontFamily="Consolas" Text="hfoo" Style="{StaticResource Win10TextBox}" Margin="0,0,6,0" ToolTip="Rawcode (ej: hbar, hfoo, Rhme)"/>
+                        <TextBox x:Name="TxtBuildName" Width="170" Text="Footman" Style="{StaticResource Win10TextBox}" Margin="0,0,6,0" ToolTip="Nombre descriptivo"/>
+                        <TextBlock Text="Cant:" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                        <TextBox x:Name="TxtBuildQty" Width="45" Text="4" Style="{StaticResource Win10TextBox}" Margin="0,0,8,0"/>
+                        <Button Content="➕ Añadir" Style="{StaticResource Win10ClassicButton}" Padding="8,3" Margin="0,0,4,0" Click="BtnAddBuildEntry_Click"/>
+                        <Button Content="▲ Subir" Style="{StaticResource Win10ClassicButton}" Padding="8,3" Margin="0,0,4,0" Click="BtnMoveBuildUp_Click"/>
+                        <Button Content="▼ Bajar" Style="{StaticResource Win10ClassicButton}" Padding="8,3" Margin="0,0,4,0" Click="BtnMoveBuildDown_Click"/>
+                        <Button Content="🗑 Quitar" Style="{StaticResource Win10ClassicButton}" Padding="8,3" Click="BtnRemoveBuildEntry_Click"/>
+                    </WrapPanel>
+
+                    <DataGrid x:Name="GridBuildOrder"
+                              Grid.Row="1"
+                              AutoGenerateColumns="False"
+                              CanUserAddRows="False"
+                              RowHeaderWidth="0"
+                              Background="{DynamicResource ThemeInputBg}">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="Categoría" Binding="{Binding EntryKind}" Width="110"/>
+                            <DataGridTextColumn Header="Rawcode" Binding="{Binding Rawcode}" Width="90"/>
+                            <DataGridTextColumn Header="Nombre" Binding="{Binding Name}" Width="*"/>
+                            <DataGridTextColumn Header="Cantidad (Normal/Insano)" Binding="{Binding Quantity}" Width="170"/>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </Grid>
+            </TabItem>
+
+            <!-- 3. GRUPOS Y OLEADAS DE ATAQUE -->
+            <TabItem Header="  ⚔ Grupos y Oleadas de Ataque  ">
+                <Grid Margin="10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="1.25*"/>
+                        <ColumnDefinition Width="12"/>
+                        <ColumnDefinition Width="1*"/>
+                    </Grid.ColumnDefinitions>
+
+                    <!-- GRUPOS DE ATAQUE -->
+                    <Border Grid.Column="0" Background="{DynamicResource Win10PanelBg}" BorderBrush="{DynamicResource Win10Border}" BorderThickness="1" Padding="8">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="110"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                            </Grid.RowDefinitions>
+
+                            <DockPanel Grid.Row="0" Margin="0,0,0,5">
+                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                    <Button Content="➕ Grupo" Style="{StaticResource Win10ClassicButton}" Padding="7,1" Margin="0,0,4,0" Click="BtnAddAttackGroup_Click"/>
+                                    <Button Content="🗑" Style="{StaticResource Win10ClassicButton}" Padding="7,1" Click="BtnRemoveAttackGroup_Click"/>
+                                </StackPanel>
+                                <TextBlock Text="1. GRUPOS DE ASALTO" FontWeight="Bold" FontSize="11" Foreground="{DynamicResource ThemeAccentText}" VerticalAlignment="Center"/>
+                            </DockPanel>
+
+                            <ListBox x:Name="LstAttackGroups" Grid.Row="1" DisplayMemberPath="Name" Margin="0,0,0,8" SelectionChanged="LstAttackGroups_SelectionChanged"/>
+
+                            <WrapPanel Grid.Row="2" Orientation="Horizontal" Margin="0,0,0,5">
+                                <TextBox x:Name="TxtAtkUnitRaw" Width="54" MaxLength="4" Text="hfoo" FontFamily="Consolas" Style="{StaticResource Win10TextBox}" Margin="0,0,5,0" ToolTip="Rawcode unidad"/>
+                                <TextBox x:Name="TxtAtkEasy" Width="36" Text="2" Style="{StaticResource Win10TextBox}" Margin="0,0,4,0" ToolTip="Fácil"/>
+                                <TextBox x:Name="TxtAtkNorm" Width="36" Text="4" Style="{StaticResource Win10TextBox}" Margin="0,0,4,0" ToolTip="Normal"/>
+                                <TextBox x:Name="TxtAtkInsane" Width="36" Text="6" Style="{StaticResource Win10TextBox}" Margin="0,0,6,0" ToolTip="Insano"/>
+                                <Button Content="➕ Unidad" Style="{StaticResource Win10ClassicButton}" Padding="7,2" Margin="0,0,4,0" Click="BtnAddUnitToGroup_Click"/>
+                                <Button Content="🗑 Quitar" Style="{StaticResource Win10ClassicButton}" Padding="7,2" Click="BtnRemoveUnitFromGroup_Click"/>
+                            </WrapPanel>
+
+                            <DataGrid x:Name="GridGroupUnits" Grid.Row="3" AutoGenerateColumns="False" CanUserAddRows="False" RowHeaderWidth="0">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Rawcode" Binding="{Binding Rawcode}" Width="75"/>
+                                    <DataGridTextColumn Header="Unidad" Binding="{Binding Name}" Width="*"/>
+                                    <DataGridTextColumn Header="Fácil" Binding="{Binding EasyCount}" Width="55"/>
+                                    <DataGridTextColumn Header="Normal" Binding="{Binding NormalCount}" Width="60"/>
+                                    <DataGridTextColumn Header="Insano" Binding="{Binding InsaneCount}" Width="60"/>
+                                </DataGrid.Columns>
+                            </DataGrid>
+                        </Grid>
+                    </Border>
+
+                    <!-- CRONOGRAMA DE OLEADAS -->
+                    <Border Grid.Column="2" Background="{DynamicResource Win10PanelBg}" BorderBrush="{DynamicResource Win10Border}" BorderThickness="1" Padding="8">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                            </Grid.RowDefinitions>
+
+                            <TextBlock Grid.Row="0" Text="2. CRONOGRAMA DE OLEADAS" FontWeight="Bold" FontSize="11" Foreground="{DynamicResource ThemeAccentText}" Margin="0,0,0,6"/>
+
+                            <WrapPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,6">
+                                <TextBlock Text="Grupo #" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                <TextBox x:Name="TxtWaveGrpIdx" Width="36" Text="0" Style="{StaticResource Win10TextBox}" Margin="0,0,6,0"/>
+                                <TextBlock Text="Segs:" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                <TextBox x:Name="TxtWaveDelay" Width="46" Text="150" Style="{StaticResource Win10TextBox}" Margin="0,0,6,0"/>
+                                <TextBlock Text="Rep:" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                <TextBox x:Name="TxtWaveRepeats" Width="36" Text="1" Style="{StaticResource Win10TextBox}" Margin="0,0,6,0"/>
+                                <Button Content="➕" Style="{StaticResource Win10ClassicButton}" Padding="7,2" Margin="0,0,4,0" Click="BtnAddWave_Click"/>
+                                <Button Content="🗑" Style="{StaticResource Win10ClassicButton}" Padding="7,2" Click="BtnRemoveWave_Click"/>
+                            </WrapPanel>
+
+                            <DataGrid x:Name="GridAttackWaves" Grid.Row="2" AutoGenerateColumns="False" CanUserAddRows="False" RowHeaderWidth="0">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Índice Grupo" Binding="{Binding GroupIndex}" Width="95"/>
+                                    <DataGridTextColumn Header="Retraso (seg)" Binding="{Binding DelaySeconds}" Width="100"/>
+                                    <DataGridTextColumn Header="Repeticiones (última=loop)" Binding="{Binding Repeats}" Width="*"/>
+                                </DataGrid.Columns>
+                            </DataGrid>
+                        </Grid>
+                    </Border>
+                </Grid>
+            </TabItem>
+
+            <!-- 4. CÓDIGO JASS common.ai GENERADO -->
+            <TabItem Header="  📜 Script JASS (.ai) Generado  ">
+                <Grid Margin="10">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+                    <DockPanel Grid.Row="0" Margin="0,0,0,6">
+                        <Button DockPanel.Dock="Right" Content="📋 Copiar Script .ai Completo" Style="{StaticResource Win10ClassicButton}" Padding="8,3" Click="BtnCopyAiScript_Click"/>
+                        <TextBlock Text="VISTA PREVIA DEL SCRIPT common.ai LISTO PARA WARCRAFT III 1.27b:" FontWeight="Bold" FontSize="11" Foreground="{DynamicResource ThemeAccentText}" VerticalAlignment="Center"/>
+                    </DockPanel>
+                    <TextBox x:Name="TxtGeneratedAiCode"
+                             Grid.Row="1"
+                             IsReadOnly="True"
+                             FontFamily="Consolas"
+                             FontSize="12"
+                             VerticalScrollBarVisibility="Auto"
+                             HorizontalScrollBarVisibility="Auto"
+                             AcceptsReturn="True"
+                             Background="#0E1117"
+                             Foreground="#E6EDF3"
+                             Padding="10"/>
+                </Grid>
+            </TabItem>
+        </TabControl>
+
+        <!-- PIE DE VENTANA -->
+        <DockPanel Grid.Row="2" Margin="0,8,0,0" LastChildFill="False">
+            <TextBlock x:Name="TxtAiStatus" DockPanel.Dock="Left" VerticalAlignment="Center" Foreground="{DynamicResource ThemeTextMuted}" FontSize="11"
+                       Text="Compila e inyecta el .ai en el mapa para activarlo con StartCampaignAI o StartMeleeAI."/>
+            <Button DockPanel.Dock="Right" Content="Cerrar" Width="95" Height="28" Style="{StaticResource Win10ClassicButton}" Click="BtnClose_Click"/>
+            <Button DockPanel.Dock="Right" Content="🚀 Compilar e Inyectar .ai al Mapa Actual" Width="265" Height="28" Margin="0,0,8,0" FontWeight="Bold" Style="{StaticResource Win10ClassicButton}" Click="BtnCompileAndInjectToMap_Click"/>
+        </DockPanel>
+    </Grid>
+</Window>

@@ -41,6 +41,7 @@ public partial class MainWindow
         public bool IsBuilding { get; init; }
         public bool IsDestructible { get; init; }
         public bool IsDoodadKind { get; init; }
+        public bool IsHiddenUnit { get; init; }
         public Visibility CustomBadgeVisibility => IsCustom ? Visibility.Visible : Visibility.Collapsed;
         public string PaletteDisplay => IsCustom ? $"[{Rawcode}] ★ {Name}" : $"[{Rawcode}] {Name}";
 
@@ -132,6 +133,8 @@ public partial class MainWindow
         Map3DViewport.CameraSelected += Map3DViewport_CameraSelected;
         Map3DViewport.CameraTargetMoved += Map3DViewport_CameraTargetMoved;
         Map3DViewport.PlacementCancelled += Map3DViewport_PlacementCancelled;
+        Map3DViewport.CursorMoved += Map3DViewport_CursorMoved;
+        Map3DViewport.CopyCoordsRequested += CopyCoordinatesToClipboard;
     }
 
     // ==================== MENÚ ESCENARIO Y AVANZADO ====================
@@ -425,6 +428,11 @@ public partial class MainWindow
             });
         }
 
+        bool includeHiddenUnits = !isDoodadMode &&
+                                  ((ChkShowHiddenUnits?.IsChecked ?? _settings.ShowHiddenUnitsInPalette) ||
+                                   string.Equals(typeFilter, "hidden", StringComparison.OrdinalIgnoreCase));
+        bool sawLocustUloc = customByRaw.ContainsKey("uloc");
+
         // Base Warcraft III objects
         foreach (var kvp in _baseDataService.AllBaseObjects)
         {
@@ -435,9 +443,17 @@ public partial class MainWindow
             bool matches = isDoodadMode
                 ? (meta.Category is W3ObjectCategory.Doodads or W3ObjectCategory.Destructables)
                 : (meta.Category is W3ObjectCategory.Units or W3ObjectCategory.Items);
-
-            if (!matches || string.IsNullOrWhiteSpace(meta.ModelFile))
+            if (!matches)
                 continue;
+
+            bool isHidden = !isDoodadMode && UnitPaletteFilterHelper.IsHiddenEditorUnit(meta);
+            if (isHidden && !includeHiddenUnits)
+                continue;
+            if (!isHidden && string.IsNullOrWhiteSpace(meta.ModelFile))
+                continue;
+
+            if (string.Equals(meta.Rawcode, "uloc", StringComparison.OrdinalIgnoreCase))
+                sawLocustUloc = true;
 
             bool isItem = meta.Category == W3ObjectCategory.Items;
             bool isBldg = meta.Category == W3ObjectCategory.Units &&
@@ -445,19 +461,52 @@ public partial class MainWindow
             bool isHero = UnitPaletteFilterHelper.IsHeroUnit(meta.Category, meta.Rawcode, null);
             string race = UnitPaletteFilterHelper.ResolveUnitRace(null, meta, isItem);
 
+            string displayName = string.IsNullOrWhiteSpace(meta.Name) ? meta.Rawcode : meta.Name;
+            string modelPath = meta.ModelFile;
+            string iconPath = ResolvePaletteIconPath(meta.Rawcode, null, meta);
+            if (isHidden)
+            {
+                var fb = UnitPaletteFilterHelper.ResolveHiddenUnitFallbacks(meta);
+                displayName = fb.Name;
+                modelPath = fb.ModelPath;
+                if (string.IsNullOrWhiteSpace(meta.IconPath) || meta.IconPath == "_")
+                    iconPath = fb.IconPath;
+            }
+
             list.Add(new CatalogPaletteItem
             {
                 Rawcode = meta.Rawcode,
-                Name = string.IsNullOrWhiteSpace(meta.Name) ? meta.Rawcode : meta.Name,
+                Name = displayName,
                 Race = race,
-                ModelPath = meta.ModelFile,
-                IconPath = ResolvePaletteIconPath(meta.Rawcode, null, meta),
+                ModelPath = modelPath,
+                IconPath = iconPath,
                 IsCustom = false,
                 IsHero = isHero,
                 IsItem = isItem,
                 IsBuilding = isBldg,
                 IsDestructible = meta.Category == W3ObjectCategory.Destructables,
-                IsDoodadKind = isDoodadMode
+                IsDoodadKind = isDoodadMode,
+                IsHiddenUnit = isHidden
+            });
+        }
+
+        // Guarantee 'uloc' (Locust) is always available when hidden units are enabled
+        if (includeHiddenUnits && !sawLocustUloc)
+        {
+            list.Add(new CatalogPaletteItem
+            {
+                Rawcode = "uloc",
+                Name = "Locust (Enjambre / Dummy Inselecionable)",
+                Race = "undead",
+                ModelPath = @"Abilities\Spells\Undead\CarrionSwarm\CarrionSwarmMissile.mdl",
+                IconPath = @"ReplaceableTextures\CommandButtons\BTNLocustSwarm.blp",
+                IsCustom = false,
+                IsHero = false,
+                IsItem = false,
+                IsBuilding = false,
+                IsDestructible = false,
+                IsDoodadKind = false,
+                IsHiddenUnit = true
             });
         }
 
@@ -466,7 +515,7 @@ public partial class MainWindow
         {
             q = q.Where(c =>
                 UnitPaletteFilterHelper.MatchesRaceFilter(raceFilter, c.Race, c.IsCustom, c.IsItem, typeFilter) &&
-                UnitPaletteFilterHelper.MatchesTypeFilter(typeFilter, c.IsHero, c.IsBuilding, c.IsItem, c.Rawcode));
+                UnitPaletteFilterHelper.MatchesTypeFilter(typeFilter, c.IsHero, c.IsBuilding, c.IsItem, c.Rawcode, c.IsHiddenUnit));
         }
 
         if (!string.IsNullOrEmpty(filter))
@@ -1705,7 +1754,7 @@ public partial class MainWindow
         }
         else if (_activeSelectedEntity is W3PlacedDoodad d)
         {
-            float oldX = d.X, oldY = d.Y, oldZ = d.Z, oldAng = d.AngleRadians, oldScale = d.Scale;
+            float oldX = d.X, oldY = d.Y, oldZ = d.Z, oldAng = d.AngleRadians, oldSx = d.Scale, oldSy = d.ScaleY, oldSz = d.ScaleZ;
             byte oldLife = d.Life;
             int oldVar = d.Variation;
 
@@ -1714,27 +1763,68 @@ public partial class MainWindow
             if (dlg.ShowDialog() != true)
                 return;
 
-            float newX = d.X, newY = d.Y, newZ = d.Z, newAng = d.AngleRadians, newScale = d.Scale;
+            float newX = d.X, newY = d.Y, newZ = d.Z, newAng = d.AngleRadians, newSx = d.Scale, newSy = d.ScaleY, newSz = d.ScaleZ;
             byte newLife = d.Life;
             int newVar = d.Variation;
 
-            void ApplyDoodadState(float x, float y, float z, float ang, float scale, byte life, int variation)
+            void ApplyDoodadState(float x, float y, float z, float ang, float sx, float sy, float sz, byte life, int variation)
             {
                 d.X = x; d.Y = y; d.Z = z;
                 d.AngleRadians = ang;
-                d.Scale = d.ScaleY = d.ScaleZ = scale;
+                d.Scale = sx; d.ScaleY = sy; d.ScaleZ = sz;
                 d.Life = life;
                 d.Variation = variation;
-                Map3DViewport.UpdateLiveEntity("doodad", d.CreationNumber, new { x, y, z, angle = ang, scale, life = (int)life, variation, modelPath = ResolveModelPathForRawcode(d.Rawcode) });
+                Map3DViewport.UpdateLiveEntity("doodad", d.CreationNumber, new { x, y, z, angle = ang, scale = sx, scaleY = sy, scaleZ = sz, life = (int)life, variation, modelPath = ResolveModelPathForRawcode(d.Rawcode) });
                 RefreshEntityAfterEdit(d);
             }
 
-            ApplyDoodadState(newX, newY, newZ, newAng, newScale, newLife, newVar);
+            ApplyDoodadState(newX, newY, newZ, newAng, newSx, newSy, newSz, newLife, newVar);
             _undoService.Record(new DelegateUndoEdit(
                 $"Propiedades de {d.Name}",
-                () => ApplyDoodadState(oldX, oldY, oldZ, oldAng, oldScale, oldLife, oldVar),
-                () => ApplyDoodadState(newX, newY, newZ, newAng, newScale, newLife, newVar)));
+                () => ApplyDoodadState(oldX, oldY, oldZ, oldAng, oldSx, oldSy, oldSz, oldLife, oldVar),
+                () => ApplyDoodadState(newX, newY, newZ, newAng, newSx, newSy, newSz, newLife, newVar)));
         }
+    }
+
+    private void NudgeSelectedEntitiesHeight(float deltaZ)
+    {
+        if (_currentProject == null || _selectedEntities.Count == 0) return;
+
+        var records = new List<(object Entity, string Kind, int CreationNumber, float OldZ, float NewZ)>();
+        foreach (var ent in _selectedEntities)
+        {
+            if (ent is W3PlacedUnit u)
+                records.Add((u, "unit", u.CreationNumber, u.Z, PlacementTransformHelper.NudgeHeight(u.Z, deltaZ)));
+            else if (ent is W3PlacedDoodad d)
+                records.Add((d, "doodad", d.CreationNumber, d.Z, PlacementTransformHelper.NudgeHeight(d.Z, deltaZ)));
+        }
+        if (records.Count == 0) return;
+
+        void ApplyZ(bool useNew)
+        {
+            foreach (var r in records)
+            {
+                float z = useNew ? r.NewZ : r.OldZ;
+                if (r.Entity is W3PlacedUnit u)
+                {
+                    u.Z = z;
+                    Map3DViewport.UpdateLiveEntity("unit", u.CreationNumber, new { x = u.X, y = u.Y, z });
+                }
+                else if (r.Entity is W3PlacedDoodad d)
+                {
+                    d.Z = z;
+                    Map3DViewport.UpdateLiveEntity("doodad", d.CreationNumber, new { x = d.X, y = d.Y, z });
+                }
+            }
+            RefreshEntityAfterEdit(records[0].Entity);
+        }
+
+        ApplyZ(true);
+        _undoService.Record(new DelegateUndoEdit(
+            $"Ajustar altura Z ({deltaZ:+0;-0})",
+            () => ApplyZ(false),
+            () => ApplyZ(true)));
+        TxtStatusBarLeft.Text = $"Altura Z ajustada ({deltaZ:+0;-0}) — Ctrl+RePág/AvPág (+Shift = ±64).";
     }
 
     private void Map3DViewport_EntitiesDeleteRequested(IReadOnlyList<ViewportEntityKey> keys)

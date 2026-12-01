@@ -1051,11 +1051,22 @@ public class W3ImportedFile : ObservableObject
     private string _mpqPath = string.Empty;
     private long _sizeBytes;
     private string _status = "En MPQ";
+    private ImageSource? _thumbnail;
 
     public string MpqPath
     {
         get => _mpqPath;
-        set { _mpqPath = value; OnPropertyChanged(); OnPropertyChanged(nameof(FileCategory)); }
+        set
+        {
+            _mpqPath = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(FileCategory));
+            OnPropertyChanged(nameof(FileNameOnly));
+            OnPropertyChanged(nameof(FolderPath));
+            OnPropertyChanged(nameof(CategoryKey));
+            OnPropertyChanged(nameof(TypeBadge));
+            OnPropertyChanged(nameof(IsImagePreviewable));
+        }
     }
 
     public long SizeBytes
@@ -1068,6 +1079,58 @@ public class W3ImportedFile : ObservableObject
     {
         get => _status;
         set { _status = value; OnPropertyChanged(); }
+    }
+
+    public ImageSource? Thumbnail
+    {
+        get => _thumbnail;
+        set
+        {
+            if (!ReferenceEquals(_thumbnail, value))
+            {
+                _thumbnail = value;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(HasThumbnail));
+            }
+        }
+    }
+
+    public bool HasThumbnail => _thumbnail != null;
+    public string FileNameOnly => System.IO.Path.GetFileName(MpqPath.Replace('/', '\\'));
+    public string FolderPath => System.IO.Path.GetDirectoryName(MpqPath.Replace('/', '\\')) ?? string.Empty;
+
+    public bool IsImagePreviewable
+    {
+        get
+        {
+            var ext = System.IO.Path.GetExtension(MpqPath).ToLowerInvariant();
+            return ext is ".blp" or ".tga" or ".png" or ".jpg" or ".jpeg" or ".bmp";
+        }
+    }
+
+    public string CategoryKey
+    {
+        get
+        {
+            var ext = System.IO.Path.GetExtension(MpqPath).ToLowerInvariant();
+            return ext switch
+            {
+                ".mdx" or ".mdl" => "model",
+                ".blp" or ".tga" or ".dds" or ".png" or ".jpg" or ".jpeg" or ".bmp" => "texture",
+                ".mp3" or ".wav" => "audio",
+                ".j" or ".ai" or ".pld" or ".slk" or ".txt" or ".fdf" or ".toc" => "script",
+                _ => "other"
+            };
+        }
+    }
+
+    public string TypeBadge
+    {
+        get
+        {
+            var ext = System.IO.Path.GetExtension(MpqPath).TrimStart('.').ToUpperInvariant();
+            return string.IsNullOrEmpty(ext) ? "FILE" : ext;
+        }
     }
 
     public byte[]? Data { get; set; }
@@ -1189,6 +1252,11 @@ public class MapProject : ObservableObject
     public bool HasCameraEdits { get; set; }
     public bool HasObjectEdits { get; set; }
     public bool HasTriggerStructureEdits { get; set; }
+    public bool HasSoundEdits { get; set; }
+    public bool HasAiEdits { get; set; }
+
+    public W3AiData? AiData { get; set; }
+    public ObservableCollection<W3SoundEntry> Sounds { get; } = new();
 
     public List<InitialEntityPathingSnapshot> InitialPathingFootprints { get; } = new();
     public List<string> LoadWarnings { get; } = new();
@@ -1203,6 +1271,8 @@ public class MapProject : ObservableObject
         HasCameraEdits ||
         HasObjectEdits ||
         HasTriggerStructureEdits ||
+        HasSoundEdits ||
+        HasAiEdits ||
         Objects.Any(o => o.IsModified) ||
         AllTriggerNodes.Any(t => t.IsModified) ||
         Imports.Any(i => i.IsPendingWrite || i.IsDeleted);
@@ -1239,4 +1309,202 @@ public sealed class InitialEntityPathingSnapshot
     public float X { get; init; }
     public float Y { get; init; }
     public string PathTexture { get; init; } = string.Empty;
+}
+
+public sealed class W3SoundEntry : ObservableObject
+{
+    private string _name = "gg_snd_NewSound";
+    private string _filePath = string.Empty;
+    private string _eaxSetting = "DefaultEAXON";
+    private bool _looping;
+    private bool _is3DSound;
+    private bool _stopWhenOutOfRange = true;
+    private bool _isMusic;
+    private int _fadeInRate = 10;
+    private int _fadeOutRate = 10;
+    private int _volume = 127;
+    private float _pitch = 1.0f;
+    private int _priority;
+    private int _channel;
+    private float _minDistance = 600f;
+    private float _maxDistance = 3500f;
+    private float _distanceCutoff = 3000f;
+
+    public string Name
+    {
+        get => _name;
+        set { _name = value; OnPropertyChanged(); }
+    }
+
+    public string FilePath
+    {
+        get => _filePath;
+        set { _filePath = value; OnPropertyChanged(); }
+    }
+
+    public string EaxSetting
+    {
+        get => _eaxSetting;
+        set { _eaxSetting = value; OnPropertyChanged(); }
+    }
+
+    public bool Looping
+    {
+        get => _looping;
+        set { _looping = value; OnPropertyChanged(); }
+    }
+
+    public bool Is3DSound
+    {
+        get => _is3DSound;
+        set { _is3DSound = value; OnPropertyChanged(); OnPropertyChanged(nameof(TypeBadge)); }
+    }
+
+    public bool StopWhenOutOfRange
+    {
+        get => _stopWhenOutOfRange;
+        set { _stopWhenOutOfRange = value; OnPropertyChanged(); }
+    }
+
+    public bool IsMusic
+    {
+        get => _isMusic;
+        set { _isMusic = value; OnPropertyChanged(); OnPropertyChanged(nameof(TypeBadge)); }
+    }
+
+    public int FadeInRate
+    {
+        get => _fadeInRate;
+        set { _fadeInRate = value; OnPropertyChanged(); }
+    }
+
+    public int FadeOutRate
+    {
+        get => _fadeOutRate;
+        set { _fadeOutRate = value; OnPropertyChanged(); }
+    }
+
+    public int Volume
+    {
+        get => _volume;
+        set { _volume = value; OnPropertyChanged(); }
+    }
+
+    public float Pitch
+    {
+        get => _pitch;
+        set { _pitch = value; OnPropertyChanged(); }
+    }
+
+    public int Priority
+    {
+        get => _priority;
+        set { _priority = value; OnPropertyChanged(); }
+    }
+
+    public int Channel
+    {
+        get => _channel;
+        set { _channel = value; OnPropertyChanged(); }
+    }
+
+    public float MinDistance
+    {
+        get => _minDistance;
+        set { _minDistance = value; OnPropertyChanged(); }
+    }
+
+    public float MaxDistance
+    {
+        get => _maxDistance;
+        set { _maxDistance = value; OnPropertyChanged(); }
+    }
+
+    public float DistanceCutoff
+    {
+        get => _distanceCutoff;
+        set { _distanceCutoff = value; OnPropertyChanged(); }
+    }
+
+    public string TypeBadge => IsMusic ? "🎵 Música" : (Is3DSound ? "🔊 3D" : "🔉 2D");
+}
+
+[Flags]
+public enum W3AiOptions
+{
+    None = 0,
+    Melee = 1 << 0,
+    DefendUsers = 1 << 1,
+    RandomPaths = 1 << 2,
+    TargetHeroes = 1 << 3,
+    RepairStructures = 1 << 4,
+    HeroesFlee = 1 << 5,
+    UnitsFlee = 1 << 6,
+    GroupsFlee = 1 << 7,
+    HaveNoMercy = 1 << 8,
+    IgnoreInjured = 1 << 9,
+    RemoveInjuries = 1 << 10,
+    TakeItems = 1 << 11,
+    BuyItems = 1 << 12,
+    SlowHarvesting = 1 << 13,
+    AllowHomeChanges = 1 << 14,
+    SmartArtillery = 1 << 15
+}
+
+public sealed class W3AiBuildEntry
+{
+    public string Rawcode { get; set; } = "hfoo";
+    public string Name { get; set; } = "Footman";
+    public string EntryKind { get; set; } = "Unit"; // Building, Unit, Upgrade
+    public int Quantity { get; set; } = 1;
+    public int TownIndex { get; set; } = -1; // -1 = any town
+}
+
+public sealed class W3AiAttackUnit
+{
+    public string Rawcode { get; set; } = "hfoo";
+    public string Name { get; set; } = "Footman";
+    public int EasyCount { get; set; } = 2;
+    public int NormalCount { get; set; } = 4;
+    public int InsaneCount { get; set; } = 6;
+}
+
+public sealed class W3AiAttackGroup
+{
+    public string Name { get; set; } = "Oleada 1";
+    public List<W3AiAttackUnit> Units { get; set; } = new();
+}
+
+public sealed class W3AiAttackWave
+{
+    public int GroupIndex { get; set; }
+    public int DelaySeconds { get; set; } = 120;
+    public int Repeats { get; set; } // 0 = once, >0 = repeat N times
+}
+
+public sealed class W3AiData
+{
+    public string Name { get; set; } = "IA Personalizada";
+    public string Race { get; set; } = "Human"; // Human, Orc, Undead, NightElf, Custom
+    public W3AiOptions Options { get; set; } =
+        W3AiOptions.DefendUsers | W3AiOptions.RepairStructures | W3AiOptions.HeroesFlee |
+        W3AiOptions.UnitsFlee | W3AiOptions.TargetHeroes | W3AiOptions.TakeItems | W3AiOptions.BuyItems;
+
+    public string BaseBuilding { get; set; } = "htow";
+    public string MineBuilding { get; set; } = "egol";
+    public string GoldWorker { get; set; } = "hpea";
+    public string LumberWorker { get; set; } = "hpea";
+    public int GoldWorkersPerTown { get; set; } = 5;
+    public int LumberWorkersPerTown { get; set; } = 8;
+
+    public string Hero1Rawcode { get; set; } = "Hamg";
+    public string Hero2Rawcode { get; set; } = "Hmkg";
+    public string Hero3Rawcode { get; set; } = "Hpal";
+    public List<string> Hero1Skills { get; set; } = new() { "AHbz", "AHab", "AHbz", "AHwe", "AHbz", "AHmt", "AHab", "AHwe", "AHab", "AHwe" };
+    public List<string> Hero2Skills { get; set; } = new() { "AHtb", "AHbh", "AHtb", "AHtc", "AHtb", "AHav", "AHbh", "AHtc", "AHbh", "AHtc" };
+    public List<string> Hero3Skills { get; set; } = new() { "AHhb", "AHds", "AHhb", "AHad", "AHhb", "AHre", "AHds", "AHad", "AHds", "AHad" };
+
+    public List<W3AiBuildEntry> BuildPriorities { get; set; } = new();
+    public List<W3AiAttackGroup> AttackGroups { get; set; } = new();
+    public List<W3AiAttackWave> AttackWaves { get; set; } = new();
 }

@@ -24,7 +24,7 @@ public class MapMpqService
         "war3map.j", @"scripts\war3map.j",
         "war3map.wts", "war3map.w3i", "war3map.wtg", "war3map.wct",
         "war3map.w3e", "war3map.shd", "war3map.wpm", "war3map.doo",
-        "war3mapUnits.doo", "war3map.w3r", "war3map.w3c", "war3map.w3s",
+        "war3mapUnits.doo", "war3map.w3r", "war3map.w3c", "war3map.w3s", "war3map.wai",
         "war3map.w3u", "war3map.w3t", "war3map.w3a", "war3map.w3b",
         "war3map.w3d", "war3map.w3q", "war3map.w3h",
         "war3mapMap.blp", "war3mapMap.tga", "war3mapMap.b00",
@@ -285,6 +285,39 @@ public class MapMpqService
             catch (Exception ex)
             {
                 RecordLoadWarning(project, "cameras", "war3map.w3c", ex);
+            }
+        }
+
+        if (archive.FileExists("war3map.w3s"))
+        {
+            try
+            {
+                using var sStream = archive.OpenFile("war3map.w3s");
+                using var msSnd = new MemoryStream();
+                sStream.CopyTo(msSnd);
+                msSnd.Position = 0;
+                foreach (var snd in SoundEditorService.ParseW3s(msSnd, project))
+                    project.Sounds.Add(snd);
+            }
+            catch (Exception ex)
+            {
+                RecordLoadWarning(project, "sounds", "war3map.w3s", ex);
+            }
+        }
+
+        if (archive.FileExists("war3map.wai"))
+        {
+            try
+            {
+                using var waiStream = archive.OpenFile("war3map.wai");
+                using var msWai = new MemoryStream();
+                waiStream.CopyTo(msWai);
+                msWai.Position = 0;
+                project.AiData = AiEditorService.ReadWai(msWai);
+            }
+            catch (Exception ex)
+            {
+                RecordLoadWarning(project, "ai", "war3map.wai", ex);
             }
         }
 
@@ -2124,6 +2157,11 @@ public class MapMpqService
             MapScriptSyncService.SyncRegionsToW3rAndJass(project);
         }
 
+        if (project.HasSoundEdits)
+        {
+            SoundEditorService.SyncSoundsToW3sAndJass(project);
+        }
+
         var root = project.AllTriggerNodes.FirstOrDefault(n => n.Kind == TriggerNodeKind.RootScript);
         if (root != null)
         {
@@ -2149,9 +2187,19 @@ public class MapMpqService
             MapScriptSyncService.SyncRegionsToW3rAndJass(project);
         }
 
+        if (project.HasSoundEdits)
+        {
+            SoundEditorService.SyncSoundsToW3sAndJass(project);
+        }
+
         if (project.HasCameraEdits)
         {
             project.RawMpqFiles["war3map.w3c"] = WriteCamerasW3c(project);
+        }
+
+        if (project.HasAiEdits && project.AiData != null)
+        {
+            project.RawMpqFiles["war3map.wai"] = AiEditorService.WriteWai(project.AiData);
         }
 
         project.RawMpqFiles["war3map.j"] = Encoding.UTF8.GetBytes(project.RawMapScript);
@@ -2264,6 +2312,8 @@ public class MapMpqService
         project.HasCameraEdits = false;
         project.HasObjectEdits = false;
         project.HasTriggerStructureEdits = false;
+        project.HasSoundEdits = false;
+        project.HasAiEdits = false;
         foreach (var obj in project.Objects)
         {
             obj.IsModified = false;
@@ -2487,7 +2537,7 @@ public class MapMpqService
         "war3map.j", @"scripts\war3map.j",
         "war3map.wts", "war3map.w3i", "war3map.wtg", "war3map.wct",
         "war3map.w3e", "war3map.shd", "war3map.wpm", "war3map.doo",
-        "war3mapUnits.doo", "war3map.w3r", "war3map.w3c", "war3map.w3s",
+        "war3mapUnits.doo", "war3map.w3r", "war3map.w3c", "war3map.w3s", "war3map.wai",
         "war3map.w3u", "war3map.w3t", "war3map.w3a", "war3map.w3b",
         "war3map.w3d", "war3map.w3q", "war3map.w3h",
         "war3mapMap.blp", "war3mapMap.tga", "war3mapMap.b00",

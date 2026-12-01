@@ -26,6 +26,9 @@ public partial class TriggerEditorWindow : Window
 
     private readonly ObservableCollection<CompilerDiagnostic> _diagnostics = new();
     private readonly ObservableCollection<W3GlobalVariable> _variablesView = new();
+    private readonly ObservableCollection<TriggerSearchMatch> _globalFindResults = new();
+    private int _currentFindMatchIndex = -1;
+    private bool _suppressFindResultSelection;
 
     public event Action? RequestOpenObjectEditor;
     public event Func<System.Threading.Tasks.Task<bool>>? RequestSaveAndCompile;
@@ -45,6 +48,7 @@ public partial class TriggerEditorWindow : Window
         GuiPreviewEditor.SyntaxHighlighting = VjassSyntaxHighlighter.GetDefinition();
         GridDiagnostics.ItemsSource = _diagnostics;
         GridVariables.ItemsSource = _variablesView;
+        GridGlobalFindResults.ItemsSource = _globalFindResults;
 
         _ideAttachment = new JassIdeAttachment(CodeEditor, project, settings);
         _ideAttachment.NavigateToTriggerRequested += (targetNode, targetLine) =>
@@ -891,9 +895,7 @@ public partial class TriggerEditorWindow : Window
 
     private void BtnFindReplace_Click(object sender, RoutedEventArgs e)
     {
-        if (RbGuiMode.IsChecked == true)
-            RbCodeMode.IsChecked = true;
-        _ideAttachment.ShowFindReplaceDialog();
+        OpenGlobalFindPanel(focusReplace: true);
     }
 
     private void BtnGoToDefinition_Click(object sender, RoutedEventArgs e)
@@ -923,9 +925,286 @@ public partial class TriggerEditorWindow : Window
 
     private void BtnFocusCodeSearch_Click(object sender, RoutedEventArgs e)
     {
+        OpenGlobalFindPanel(focusReplace: false);
+    }
+
+    private void OpenGlobalFindPanel(bool focusReplace)
+    {
+        if (PanelGlobalFindReplace == null)
+            return;
+
+        PanelGlobalFindReplace.Visibility = Visibility.Visible;
+
+        if (RbCodeMode.IsChecked == true && CodeEditor.SelectionLength > 0 && CodeEditor.SelectionLength <= 120)
+        {
+            var sel = CodeEditor.SelectedText;
+            if (!sel.Contains('\n') && !sel.Contains('\r'))
+                TxtGlobalFind.Text = sel;
+        }
+
+        if (focusReplace)
+        {
+            TxtGlobalReplace.Focus();
+            TxtGlobalReplace.SelectAll();
+        }
+        else
+        {
+            TxtGlobalFind.Focus();
+            TxtGlobalFind.SelectAll();
+        }
+    }
+
+    private void BtnCloseGlobalFind_Click(object sender, RoutedEventArgs e)
+    {
+        if (PanelGlobalFindReplace != null)
+            PanelGlobalFindReplace.Visibility = Visibility.Collapsed;
+        if (GridGlobalFindResults != null)
+            GridGlobalFindResults.Visibility = Visibility.Collapsed;
+        if (RbCodeMode.IsChecked == true)
+            CodeEditor.Focus();
+    }
+
+    private TriggerSearchOptions BuildGlobalFindOptions()
+    {
+        var scope = CmbGlobalFindScope?.SelectedIndex switch
+        {
+            1 => TriggerSearchScope.CurrentCategory,
+            2 => TriggerSearchScope.CurrentTrigger,
+            _ => TriggerSearchScope.AllMap
+        };
+        return new TriggerSearchOptions(
+            TxtGlobalFind?.Text ?? string.Empty,
+            MatchCase: TglFindCase?.IsChecked == true,
+            WholeWord: TglFindWord?.IsChecked == true,
+            UseRegex: TglFindRegex?.IsChecked == true,
+            Scope: scope);
+    }
+
+    private void RunGlobalFind(bool showResultsList, bool jumpToFirst = false)
+    {
+        if (_project == null)
+            return;
+
+        var opts = BuildGlobalFindOptions();
+        _globalFindResults.Clear();
+        _currentFindMatchIndex = -1;
+
+        if (string.IsNullOrEmpty(opts.Query))
+        {
+            TxtGlobalFindStatus.Text = string.Empty;
+            GridGlobalFindResults.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        var matches = TriggerSearchService.Search(_project, _selectedNode, opts, out var err);
+        if (!string.IsNullOrEmpty(err))
+        {
+            TxtGlobalFindStatus.Text = err;
+            GridGlobalFindResults.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        foreach (var m in matches)
+            _globalFindResults.Add(m);
+
+        int distinctTriggers = matches.Select(m => m.Node).Distinct().Count();
+        TxtGlobalFindStatus.Text = matches.Count == 0
+            ? "Sin coincidencias"
+            : $"{matches.Count} coincidencia(s) en {distinctTriggers} trigger(s)";
+
+        GridGlobalFindResults.Visibility = (showResultsList && matches.Count > 0)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+
+        if (jumpToFirst && matches.Count > 0)
+        {
+            NavigateToFindMatch(0, focusEditor: false);
+        }
+    }
+
+    private void NavigateToFindMatch(int index, bool focusEditor)
+    {
+        if (_globalFindResults.Count == 0)
+            return;
+
+        int wrapped = ((index % _globalFindResults.Count) + _globalFindResults.Count) % _globalFindResults.Count;
+        _currentFindMatchIndex = wrapped;
+        var match = _globalFindResults[wrapped];
+
+        _suppressFindResultSelection = true;
+        try
+        {
+            GridGlobalFindResults.SelectedIndex = wrapped;
+            GridGlobalFindResults.ScrollIntoView(match);
+        }
+        finally
+        {
+            _suppressFindResultSelection = false;
+        }
+
+        if (_selectedNode != match.Node)
+            SelectTriggerNode(match.Node);
+
         RbCodeMode.IsChecked = true;
-        TxtCodeSearch.Focus();
-        TxtCodeSearch.SelectAll();
+        if (match.Offset >= 0 && match.Offset + match.Length <= CodeEditor.Document.TextLength)
+        {
+            CodeEditor.Select(match.Offset, match.Length);
+            CodeEditor.ScrollToLine(match.LineNumber);
+            if (focusEditor)
+                CodeEditor.Focus();
+        }
+
+        TxtGlobalFindStatus.Text = $"Coincidencia {wrapped + 1} de {_globalFindResults.Count} ({match.TriggerName}:{match.LineNumber})";
+    }
+
+    private void NavigateFindStep(int delta)
+    {
+        if (string.IsNullOrEmpty(TxtGlobalFind?.Text))
+            return;
+
+        if (_globalFindResults.Count == 0)
+        {
+            RunGlobalFind(showResultsList: BuildGlobalFindOptions().Scope != TriggerSearchScope.CurrentTrigger, jumpToFirst: true);
+            return;
+        }
+
+        int next = _currentFindMatchIndex < 0
+            ? (delta >= 0 ? 0 : _globalFindResults.Count - 1)
+            : _currentFindMatchIndex + delta;
+
+        NavigateToFindMatch(next, focusEditor: false);
+    }
+
+    private void TxtGlobalFind_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (!IsLoaded || PanelGlobalFindReplace?.Visibility != Visibility.Visible)
+            return;
+        RunGlobalFind(showResultsList: BuildGlobalFindOptions().Scope != TriggerSearchScope.CurrentTrigger, jumpToFirst: false);
+    }
+
+    private void GlobalFindOption_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded || PanelGlobalFindReplace?.Visibility != Visibility.Visible)
+            return;
+        RunGlobalFind(showResultsList: BuildGlobalFindOptions().Scope != TriggerSearchScope.CurrentTrigger, jumpToFirst: false);
+    }
+
+    private void TxtGlobalFind_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            e.Handled = true;
+            NavigateFindStep(Keyboard.Modifiers == ModifierKeys.Shift ? -1 : 1);
+        }
+        else if (e.Key == Key.Escape)
+        {
+            e.Handled = true;
+            BtnCloseGlobalFind_Click(sender, e);
+        }
+    }
+
+    private void TxtGlobalReplace_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            e.Handled = true;
+            BtnGlobalReplaceOne_Click(sender, e);
+        }
+        else if (e.Key == Key.Escape)
+        {
+            e.Handled = true;
+            BtnCloseGlobalFind_Click(sender, e);
+        }
+    }
+
+    private void BtnGlobalFindAll_Click(object sender, RoutedEventArgs e) => RunGlobalFind(showResultsList: true, jumpToFirst: true);
+    private void BtnGlobalFindNext_Click(object sender, RoutedEventArgs e) => NavigateFindStep(1);
+    private void BtnGlobalFindPrev_Click(object sender, RoutedEventArgs e) => NavigateFindStep(-1);
+
+    private void GridGlobalFindResults_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressFindResultSelection || GridGlobalFindResults.SelectedIndex < 0)
+            return;
+        NavigateToFindMatch(GridGlobalFindResults.SelectedIndex, focusEditor: false);
+    }
+
+    private void GridGlobalFindResults_MouseDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (GridGlobalFindResults.SelectedIndex >= 0)
+            NavigateToFindMatch(GridGlobalFindResults.SelectedIndex, focusEditor: true);
+    }
+
+    private void GridGlobalFindResults_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter && GridGlobalFindResults.SelectedIndex >= 0)
+        {
+            e.Handled = true;
+            NavigateToFindMatch(GridGlobalFindResults.SelectedIndex, focusEditor: true);
+        }
+    }
+
+    private void BtnGlobalReplaceOne_Click(object sender, RoutedEventArgs e)
+    {
+        if (_project == null || string.IsNullOrEmpty(TxtGlobalFind.Text))
+            return;
+
+        if (_globalFindResults.Count == 0 || _currentFindMatchIndex < 0 || _currentFindMatchIndex >= _globalFindResults.Count)
+        {
+            RunGlobalFind(showResultsList: BuildGlobalFindOptions().Scope != TriggerSearchScope.CurrentTrigger, jumpToFirst: true);
+            if (_globalFindResults.Count == 0)
+                return;
+        }
+
+        int prevIdx = Math.Max(0, _currentFindMatchIndex);
+        var match = _globalFindResults[prevIdx];
+        var opts = BuildGlobalFindOptions();
+        if (TriggerSearchService.ReplaceSingle(match, TxtGlobalReplace.Text, opts, out var err))
+        {
+            if (_selectedNode == match.Node)
+            {
+                _isUpdatingUi = true;
+                CodeEditor.Text = match.Node.Code;
+                _isUpdatingUi = false;
+            }
+
+            RunGlobalFind(showResultsList: opts.Scope != TriggerSearchScope.CurrentTrigger, jumpToFirst: false);
+            if (_globalFindResults.Count > 0)
+                NavigateToFindMatch(Math.Min(prevIdx, _globalFindResults.Count - 1), focusEditor: false);
+            else
+                TxtGlobalFindStatus.Text = "Reemplazado (sin más coincidencias).";
+        }
+        else if (!string.IsNullOrEmpty(err))
+        {
+            TxtGlobalFindStatus.Text = err;
+        }
+    }
+
+    private void BtnGlobalReplaceAll_Click(object sender, RoutedEventArgs e)
+    {
+        if (_project == null || string.IsNullOrEmpty(TxtGlobalFind.Text))
+            return;
+
+        var opts = BuildGlobalFindOptions();
+        int count = TriggerSearchService.ReplaceAll(_project, _selectedNode, opts, TxtGlobalReplace.Text, out int triggersTouched, out var err);
+        if (!string.IsNullOrEmpty(err))
+        {
+            TxtGlobalFindStatus.Text = err;
+            return;
+        }
+
+        if (_selectedNode != null && count > 0)
+        {
+            _isUpdatingUi = true;
+            CodeEditor.Text = _selectedNode.Code;
+            _isUpdatingUi = false;
+        }
+
+        _globalFindResults.Clear();
+        _currentFindMatchIndex = -1;
+        GridGlobalFindResults.Visibility = Visibility.Collapsed;
+        TxtGlobalFindStatus.Text = count == 0
+            ? "Sin coincidencias para reemplazar."
+            : $"✔ {count} reemplazo(s) aplicados en {triggersTouched} trigger(s).";
     }
 
     private void FindInCode()
@@ -1093,7 +1372,29 @@ public partial class TriggerEditorWindow : Window
         else if (mods == ModifierKeys.Control && e.Key == Key.F)
         {
             e.Handled = true;
-            BtnFocusCodeSearch_Click(sender, e);
+            OpenGlobalFindPanel(focusReplace: false);
+        }
+        else if (mods == ModifierKeys.Control && e.Key == Key.H)
+        {
+            e.Handled = true;
+            OpenGlobalFindPanel(focusReplace: true);
+        }
+        else if (e.Key == Key.F3 && (mods == ModifierKeys.None || mods == ModifierKeys.Shift))
+        {
+            e.Handled = true;
+            if (PanelGlobalFindReplace.Visibility != Visibility.Visible)
+                OpenGlobalFindPanel(focusReplace: false);
+            NavigateFindStep(mods == ModifierKeys.Shift ? -1 : 1);
+        }
+        else if (mods == ModifierKeys.Alt && e.SystemKey == Key.T && PanelGlobalFindReplace.Visibility == Visibility.Visible)
+        {
+            e.Handled = true;
+            CmbGlobalFindScope.SelectedIndex = (CmbGlobalFindScope.SelectedIndex + 1) % 3;
+        }
+        else if (e.Key == Key.Escape && PanelGlobalFindReplace.Visibility == Visibility.Visible)
+        {
+            e.Handled = true;
+            BtnCloseGlobalFind_Click(sender, e);
         }
     }
 

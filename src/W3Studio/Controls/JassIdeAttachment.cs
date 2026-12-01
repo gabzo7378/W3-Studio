@@ -374,11 +374,49 @@ public sealed class JassIdeAttachment : IDisposable
             return;
         }
 
+        if (mods == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.K)
+        {
+            e.Handled = true;
+            DeleteCurrentOrSelectedLines();
+            return;
+        }
+
         if (mods == ModifierKeys.None && e.Key == Key.F12)
         {
             e.Handled = true;
             GoToDefinitionAtCaret();
         }
+    }
+
+    public void DeleteCurrentOrSelectedLines()
+    {
+        if (_editor.Document == null || _editor.IsReadOnly)
+            return;
+
+        var doc = _editor.Document;
+        int startLineNum = doc.GetLineByOffset(_editor.SelectionStart).LineNumber;
+        int endOffset = _editor.SelectionStart + _editor.SelectionLength;
+        int endLineNum = doc.GetLineByOffset(endOffset).LineNumber;
+        if (_editor.SelectionLength > 0 && endLineNum > startLineNum && doc.GetLineByNumber(endLineNum).Offset == endOffset)
+            endLineNum--;
+
+        var firstLine = doc.GetLineByNumber(startLineNum);
+        var lastLine = doc.GetLineByNumber(endLineNum);
+
+        int removeOffset = firstLine.Offset;
+        int removeLength = (lastLine.Offset + lastLine.TotalLength) - firstLine.Offset;
+        if (removeLength == 0)
+            return;
+
+        // If deleting the very last line (no trailing newline), also remove preceding line delimiter
+        if (lastLine.DelimiterLength == 0 && startLineNum > 1)
+        {
+            var prevLine = doc.GetLineByNumber(startLineNum - 1);
+            removeOffset = prevLine.EndOffset;
+            removeLength = (lastLine.EndOffset) - removeOffset;
+        }
+
+        doc.Remove(removeOffset, removeLength);
     }
 
     public void ShowFindReplaceDialog()

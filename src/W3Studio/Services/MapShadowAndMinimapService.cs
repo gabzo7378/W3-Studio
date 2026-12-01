@@ -43,20 +43,40 @@ public static class MapShadowAndMinimapService
     {
         ['L'] = new TilesetStarterSpec(Tileset.LordaeronSummer, "Lordaeron Summer",
             new[] { "Ldrt", "Ldro", "Ldrg", "Lrok", "Lgrs", "Lgrd" }, new[] { "CLdi", "CLgr" }),
+        ['F'] = new TilesetStarterSpec(Tileset.LordaeronFall, "Lordaeron Fall",
+            new[] { "Fdrt", "Fdro", "Fdrg", "Frok", "Fgrs", "Fgrd" }, new[] { "CFdi", "CFgr" }),
+        ['W'] = new TilesetStarterSpec(Tileset.LordaeronWinter, "Lordaeron Winter",
+            new[] { "Wdrt", "Wdro", "Wsng", "Wrok", "Wgrs", "Wsnw" }, new[] { "CWdi", "CWsn" }),
         ['A'] = new TilesetStarterSpec(Tileset.Ashenvale, "Ashenvale",
             new[] { "Adrt", "Adrd", "Agrs", "Arck", "Agrd", "Adrg" }, new[] { "CAdi", "CAgr" }),
         ['B'] = new TilesetStarterSpec(Tileset.Barrens, "Barrens",
             new[] { "Bdrt", "Bdrh", "Bdrr", "Bdrg", "Bdsr", "Bgrs" }, new[] { "CBde", "CBds" }),
+        ['C'] = new TilesetStarterSpec(Tileset.Felwood, "Felwood",
+            new[] { "Cdrt", "Cdrd", "Cpos", "Crck", "Cvin", "Cgrs" }, new[] { "CCdi", "CCgr" }),
+        ['D'] = new TilesetStarterSpec(Tileset.Dungeon, "Dungeon",
+            new[] { "Ddrt", "Dbrk", "Drds", "Dlvc", "Dlav", "Ddkr" }, new[] { "CDdi", "CDsq" }),
+        ['G'] = new TilesetStarterSpec(Tileset.Underground, "Underground",
+            new[] { "Gdrt", "Gbrk", "Grds", "Glvc", "Glav", "Gdkr" }, new[] { "CGdi", "CGsq" }),
+        ['I'] = new TilesetStarterSpec(Tileset.IcecrownGlacier, "Icecrown Glacier",
+            new[] { "Idrt", "Idtr", "Idki", "Ibkb", "Irbk", "Isnw" }, new[] { "CIdi", "CIsn" }),
+        ['J'] = new TilesetStarterSpec(Tileset.DalaranRuins, "Dalaran Ruins",
+            new[] { "Jdrt", "Jdtr", "Jblm", "Jbtl", "Jsqd", "Jrtl" }, new[] { "CJdi", "CJsq" }),
+        ['K'] = new TilesetStarterSpec(Tileset.BlackCitadel, "Black Citadel",
+            new[] { "Kdrt", "Kfsl", "Kdtr", "Kfst", "Ksmb", "Klgb" }, new[] { "CKdi", "CKsq" }),
         ['N'] = new TilesetStarterSpec(Tileset.Northrend, "Northrend",
             new[] { "Ndrt", "Ndrd", "Nrck", "Ngrs", "Nice", "Nsnw" }, new[] { "CNdi", "CNsn" }),
-        ['F'] = new TilesetStarterSpec(Tileset.Felwood, "Felwood",
-            new[] { "Fdrt", "Fdrg", "Frok", "Fgrs", "Flvd", "Fgrd" }, new[] { "CFdi", "CFgr" }),
+        ['O'] = new TilesetStarterSpec(Tileset.Outland, "Outland",
+            new[] { "Odrt", "Odtr", "Osmb", "Ofst", "Olgb", "Orok" }, new[] { "COdi", "COsq" }),
+        ['Q'] = new TilesetStarterSpec(Tileset.VillageFall, "Village Fall",
+            new[] { "Qdrt", "Qdrr", "Qcrp", "Qcbp", "Qstp", "Qgrs" }, new[] { "CQdi", "CQgr" }),
         ['V'] = new TilesetStarterSpec(Tileset.Village, "Village",
             new[] { "Vdrt", "Vdrr", "Vcrp", "Vcbp", "Vstp", "Vgrs" }, new[] { "CVdi", "CVgr" }),
+        ['X'] = new TilesetStarterSpec(Tileset.Dalaran, "Dalaran",
+            new[] { "Xdrt", "Xdtr", "Xblm", "Xbtl", "Xsqd", "Xrtl" }, new[] { "CXdi", "CXsq" }),
         ['Y'] = new TilesetStarterSpec(Tileset.Cityscape, "Cityscape",
             new[] { "Ydrt", "Ydtr", "Yblm", "Ybtl", "Ysqd", "Yrtl" }, new[] { "CYdi", "CYsq" }),
-        ['I'] = new TilesetStarterSpec(Tileset.IcecrownGlacier, "Icecrown Glacier",
-            new[] { "Idrt", "Idtr", "Idki", "Ibkb", "Irbk", "Isnw" }, new[] { "CIdi", "CIsn" })
+        ['Z'] = new TilesetStarterSpec(Tileset.SunkenRuins, "Sunken Ruins",
+            new[] { "Zdrt", "Zdtr", "Zdrg", "Zbks", "Zsan", "Zgrs" }, new[] { "CZdi", "CZgr" })
     };
 
     /// <summary>
@@ -194,8 +214,9 @@ public static class MapShadowAndMinimapService
         if (!TilesetSpecs.TryGetValue(opts.TilesetChar, out var spec))
             spec = TilesetSpecs['L'];
 
-        int cellsW = Math.Clamp(opts.CellsWidth, 32, 256);
-        int cellsH = Math.Clamp(opts.CellsHeight, 32, 256);
+        int cellsW = (Math.Clamp(opts.CellsWidth, 32, 480) / 32) * 32;
+        int cellsH = (Math.Clamp(opts.CellsHeight, 32, 480) / 32) * 32;
+        opts.BaseCliffLayer = Math.Clamp(opts.BaseCliffLayer, 0, 14);
         int gridW = cellsW + 1;
         int gridH = cellsH + 1;
         float offsetX = -(cellsW * 128f) * 0.5f;

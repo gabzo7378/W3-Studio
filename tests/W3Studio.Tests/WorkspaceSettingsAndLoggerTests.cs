@@ -151,4 +151,21 @@ public class WorkspaceSettingsAndLoggerTests : IDisposable
         var loaded = WorkspaceSettings.Load(path);
         Assert.False(loaded.OpenModulesInSeparateWindows);
     }
+
+    [Fact]
+    public void SmartFastSaveAndAutoNullLocals_DefaultToTrueAndRoundtripFalse()
+    {
+        var defaults = new WorkspaceSettings();
+        Assert.True(defaults.EnableSmartFastSave);
+        Assert.True(defaults.EnableAutoNullLocals);
+
+        var path = Path.Combine(_tempDir, "compile_prefs.json");
+        defaults.EnableSmartFastSave = false;
+        defaults.EnableAutoNullLocals = false;
+        defaults.Save(path);
+
+        var loaded = WorkspaceSettings.Load(path);
+        Assert.False(loaded.EnableSmartFastSave);
+        Assert.False(loaded.EnableAutoNullLocals);
+    }
 }

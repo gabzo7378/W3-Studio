@@ -2163,9 +2163,38 @@
     return false;
   }
 
+  let lastCursorPostTs = 0;
+  function emitCursorMovedThrottled(wx, wy, wz) {
+    let now = performance.now();
+    if (now - lastCursorPostTs < 80) return;
+    lastCursorPostTs = now;
+    postMsg({ type: 'cursor_moved', wx, wy, wz });
+  }
+
   window.addEventListener('keydown', (e) => {
     let lowerKey = (e.key || '').toLowerCase();
-    if ((e.ctrlKey || e.metaKey) && editorState.mode === 'select') {
+
+    // Ctrl + Shift + X (or Ctrl + Shift + Alt + X to include height Z): Copy world coordinates to clipboard
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && lowerKey === 'x') {
+      e.preventDefault();
+      let wx = hudCursorState.wx;
+      let wy = hudCursorState.wy;
+      let wz = hudCursorState.wz || 0;
+      if (editorState.lastClientX !== null && editorState.lastClientY !== null) {
+        let hit = raycastTerrain(editorState.lastClientX, editorState.lastClientY);
+        if (hit) {
+          wx = hit[0];
+          wy = hit[1];
+          wz = hit[2] || 0;
+        }
+      }
+      if (wx !== null && wy !== null) {
+        postMsg({ type: 'copy_coords_request', wx, wy, wz, includeZ: !!e.altKey });
+      }
+      return;
+    }
+
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && editorState.mode === 'select') {
       if (lowerKey === 'c' || lowerKey === 'x' || lowerKey === 'v' || lowerKey === 'd') {
         e.preventDefault();
         let wx = null, wy = null;
@@ -2319,6 +2348,7 @@
         hudCursorState.wx = hit[0];
         hudCursorState.wy = hit[1];
         hudCursorState.wz = hit[2];
+        emitCursorMovedThrottled(hit[0], hit[1], hit[2] || 0);
         if (cameraState.isPainting) {
           sendBrushDab(hit[0], hit[1], false);
         }
@@ -2400,6 +2430,7 @@
         hudCursorState.wx = hit[0];
         hudCursorState.wy = hit[1];
         hudCursorState.wz = hit[2];
+        emitCursorMovedThrottled(hit[0], hit[1], hit[2] || 0);
       }
       if (editorState.mode === 'select' && hitTestSelectedFacingHandle(e.clientX, e.clientY)) {
         canvas.style.cursor = 'grab';

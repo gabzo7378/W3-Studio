@@ -2,9 +2,12 @@ using System;
 using System.Globalization;
 using System.Linq;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;
 using War3Net.Build.Object;
 using W3Studio.Models;
+using W3Studio.Services;
 
 namespace W3Studio.Controls;
 
@@ -114,11 +117,16 @@ public partial class EditFieldDialog : Window
             return;
         }
 
-        // 4. Modo String / Texto libre
+        // 4. Modo String / Texto libre con Colorizer integrado
         PnlChoice.Visibility = Visibility.Collapsed;
         PnlNumeric.Visibility = Visibility.Collapsed;
         PnlString.Visibility = Visibility.Visible;
+        Height = 420;
+        MinHeight = 330;
+
+        BuildQuickColorToolbar();
         TxtValue.Text = _field.ResolvedValue;
+        Wc3TooltipRenderer.RenderToTextBlock(TxtStringLivePreview, TxtValue.Text);
 
         Loaded += (_, _) =>
         {
@@ -134,6 +142,116 @@ public partial class EditFieldDialog : Window
                 BtnOk_Click(s, e);
             }
         };
+    }
+
+    private void TxtValue_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (TxtStringLivePreview != null)
+            Wc3TooltipRenderer.RenderToTextBlock(TxtStringLivePreview, TxtValue.Text);
+    }
+
+    private void BuildQuickColorToolbar()
+    {
+        if (PnlQuickColors.Children.Count > 0)
+            return;
+
+        foreach (var (name, hex, color) in Wc3ColorizerAndHotkeyService.OfficialWc3Palette)
+        {
+            var captured = color;
+            var swatchBtn = new Button
+            {
+                Width = 20,
+                Height = 20,
+                Margin = new Thickness(0, 0, 3, 2),
+                Padding = new Thickness(0),
+                Background = new SolidColorBrush(captured),
+                BorderBrush = Brushes.DimGray,
+                BorderThickness = new Thickness(1),
+                ToolTip = $"Colorear con {name} (|cff{hex}...|r)"
+            };
+            swatchBtn.Click += (_, _) =>
+            {
+                if (TxtValue.SelectionLength > 0)
+                {
+                    ReplaceStringSelection(Wc3ColorizerAndHotkeyService.WrapWithColor(
+                        Wc3ColorizerAndHotkeyService.StripColorTags(TxtValue.SelectedText), captured));
+                }
+                else if (!string.IsNullOrEmpty(TxtValue.Text))
+                {
+                    TxtValue.Text = Wc3ColorizerAndHotkeyService.WrapWithColor(
+                        Wc3ColorizerAndHotkeyService.StripColorTags(TxtValue.Text), captured);
+                }
+                TxtValue.Focus();
+            };
+            PnlQuickColors.Children.Add(swatchBtn);
+        }
+
+        var btnGrad = new Button
+        {
+            Content = "🌈 Degradado",
+            Height = 20,
+            Padding = new Thickness(6, 0, 6, 0),
+            Margin = new Thickness(4, 0, 3, 2),
+            FontSize = 10.5,
+            ToolTip = "Aplicar degradado Dorado → Naranja sobre la selección o el texto completo"
+        };
+        btnGrad.Click += (_, _) =>
+        {
+            var c1 = Color.FromRgb(0xFF, 0xCC, 0x00);
+            var c2 = Color.FromRgb(0xFF, 0x66, 0x00);
+            if (TxtValue.SelectionLength > 0)
+                ReplaceStringSelection(Wc3ColorizerAndHotkeyService.ApplyGradient(TxtValue.SelectedText, c1, c2));
+            else if (!string.IsNullOrEmpty(TxtValue.Text))
+                TxtValue.Text = Wc3ColorizerAndHotkeyService.ApplyGradient(TxtValue.Text, c1, c2);
+            TxtValue.Focus();
+        };
+        PnlQuickColors.Children.Add(btnGrad);
+
+        var btnClean = new Button
+        {
+            Content = "🧹 Limpiar |c",
+            Height = 20,
+            Padding = new Thickness(6, 0, 6, 0),
+            Margin = new Thickness(0, 0, 3, 2),
+            FontSize = 10.5,
+            ToolTip = "Quitar etiquetas de color |cAARRGGBB y |r"
+        };
+        btnClean.Click += (_, _) =>
+        {
+            if (TxtValue.SelectionLength > 0)
+                ReplaceStringSelection(Wc3ColorizerAndHotkeyService.StripColorTags(TxtValue.SelectedText));
+            else
+                TxtValue.Text = Wc3ColorizerAndHotkeyService.StripColorTags(TxtValue.Text);
+            TxtValue.Focus();
+        };
+        PnlQuickColors.Children.Add(btnClean);
+
+        var btnNewline = new Button
+        {
+            Content = "|n",
+            Height = 20,
+            Padding = new Thickness(5, 0, 5, 0),
+            Margin = new Thickness(0, 0, 0, 2),
+            FontFamily = new FontFamily("Consolas"),
+            FontSize = 10.5,
+            ToolTip = "Insertar salto de línea de Warcraft III (|n)"
+        };
+        btnNewline.Click += (_, _) =>
+        {
+            ReplaceStringSelection("|n");
+            TxtValue.Focus();
+        };
+        PnlQuickColors.Children.Add(btnNewline);
+    }
+
+    private void ReplaceStringSelection(string replacement)
+    {
+        int start = TxtValue.SelectionStart;
+        int len = TxtValue.SelectionLength;
+        string cur = TxtValue.Text ?? string.Empty;
+        TxtValue.Text = cur.Substring(0, start) + replacement + cur.Substring(start + len);
+        TxtValue.SelectionStart = start + replacement.Length;
+        TxtValue.SelectionLength = 0;
     }
 
     private void NumericPreviewKeyDown(object sender, KeyEventArgs e)

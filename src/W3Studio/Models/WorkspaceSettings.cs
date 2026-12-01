@@ -38,6 +38,12 @@ public class WorkspaceSettings
     public bool OpenModulesInSeparateWindows { get; set; } = true;
     public bool IgnoreEntityPathing { get; set; } = false;
     public bool UseSafeWpfSoftwareRendering { get; set; } = false;
+    public bool EnableSmartFastSave { get; set; } = true;
+    public bool EnableAutoNullLocals { get; set; } = true;
+    public bool EnableNativeVjassCompiler { get; set; } = true;
+    public int TestPlayerSlot { get; set; } = 0;
+    public int TestInstanceCount { get; set; } = 1;
+    public bool ShowHiddenUnitsInPalette { get; set; } = true;
 
     public void AddRecentMap(string filePath)
     {

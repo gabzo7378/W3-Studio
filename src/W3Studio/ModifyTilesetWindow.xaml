@@ -55,7 +55,8 @@
             <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="2,0">
                 <Button Content="← Agregar" Height="28" Margin="0,0,0,6" Style="{StaticResource Win10ClassicButton}" Click="BtnAddGroundTile_Click"/>
                 <Button Content="⇄ Reemplazar" Height="28" Margin="0,0,0,6" Style="{StaticResource Win10ClassicButton}" ToolTip="Reemplaza la textura seleccionada conservando dónde fue pintada en el mapa" Click="BtnReplaceGroundTile_Click"/>
-                <Button Content="Quitar →" Height="28" Margin="0,0,0,12" Style="{StaticResource Win10ClassicButton}" Click="BtnRemoveGroundTile_Click"/>
+                <Button Content="Quitar →" Height="28" Margin="0,0,0,6" Style="{StaticResource Win10ClassicButton}" Click="BtnRemoveGroundTile_Click"/>
+                <Button Content="🧹 Sin uso (0)" Height="26" Margin="0,0,0,10" Style="{StaticResource Win10ClassicButton}" ToolTip="Elimina automáticamente las texturas que no tienen ningún vértice pintado en el mapa para liberar slots de las 16 posibles" Click="BtnPurgeUnusedTiles_Click"/>
                 <Button Content="▲ Subir" Height="26" Margin="0,0,0,4" Style="{StaticResource Win10ClassicButton}" Click="BtnMoveUp_Click"/>
                 <Button Content="▼ Bajar" Height="26" Style="{StaticResource Win10ClassicButton}" Click="BtnMoveDown_Click"/>
             </StackPanel>

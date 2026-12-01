@@ -1,10 +1,13 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
 using War3Net.IO.Mpq;
 using W3Studio.Models;
 
@@ -18,15 +21,25 @@ public sealed class MapOptimizerOptions
     public bool CompressJassNames { get; set; } = true;
     public bool InlineTrigStrings { get; set; } = true;
     public bool RemoveDebugLines { get; set; } = true;
+    public bool AutoNullJassLocals { get; set; } = false;
     public bool ValidateWithPjass { get; set; } = true;
 
     // REMOVE (Editor-only & Bloat)
     public bool RemoveEditorTriggerFiles { get; set; } = true; // .wtg, .wct, .imp
     public bool RemoveEditorSoundsFile { get; set; } = false;   // .w3s
     public bool RemoveEditorCamerasFile { get; set; } = false;  // .w3c
+    public bool RemoveEditorRegionsFile { get; set; } = false;  // .w3r
     public bool RemoveMapPreviewImage { get; set; } = false;    // war3mapPreview.tga
     public bool CleanUnusedWtsStrings { get; set; } = true;     // war3map.wts
-    public bool CleanObjectDataStrings { get; set; } = true;    // war3map.w3u/.w3a/etc cleanup
+    public bool CleanObjectDataStrings { get; set; } = true;    // inline WTS into .w3u/.w3a/etc & prune empty
+
+    // SLK, MODELS (.mdx) & TEXTURES (.blp)
+    public bool OptimizeSlkObjects { get; set; } = false;       // Compile Units/Items to SLK tables for faster loading
+    public bool CleanMdxModels { get; set; } = true;            // Zero uninitialized garbage after '\0' in MDX strings
+    public bool ReduceMdxKeyframes { get; set; } = false;       // Prune redundant static linear keyframes in MDX
+    public bool StripIconMipmaps { get; set; } = true;          // Lossless 1-mip strip for 2D UI icons (.blp)
+    public int MaxModelTextureSize { get; set; } = 0;           // 0 = Off, 512 or 256 px cap for 3D model BLP textures
+    public int BlpJpegQuality { get; set; } = 0;                // 0 = Lossless/Off, 65..85 = BLP1 JPEG recompression
 
     // MPQ & PROTECTION
     public bool RemoveListfileAndAttributes { get; set; } = false; // Classic WE protection
@@ -58,6 +71,11 @@ public sealed class MapOptimizationResult
     public int FilesAfter { get; set; }
     public int ObfuscatedIdentifiers { get; set; }
     public int InlinedStrings { get; set; }
+    public int ObjectStringsInlined { get; set; }
+    public int SlkFieldsMigrated { get; set; }
+    public int MdxModelsCleaned { get; set; }
+    public int MdxKeysRemoved { get; set; }
+    public int BlpTexturesOptimized { get; set; }
     public bool PjassPassed { get; set; }
     public List<string> LogLines { get; } = new();
     public string ErrorMessage { get; set; } = string.Empty;
@@ -233,6 +251,32 @@ public static class MapOptimizerService
                 wtsDict = ParseWts(Encoding.UTF8.GetString(wtsBytes));
             }
 
+            // 1b. Optimización de Object Data (.w3u/.w3t/.w3b/.w3d/.w3a/.w3h/.w3q): inlining WTS + limpiar entradas vacías
+            if (options.CleanObjectDataStrings)
+            {
+                var objStats = ObjectDataAndSlkOptimizer.InlineWtsAndCleanObjectData(fileMap, wtsDict);
+                result.ObjectStringsInlined = objStats.InlinedStrings;
+                if (objStats.InlinedStrings > 0 || objStats.EmptyObjectsRemoved > 0)
+                {
+                    result.LogLines.Add($"✓ Object Data optimizado ({objStats.FilesUpdated} archivo(s)): {objStats.InlinedStrings} string(s) WTS incrustados, {objStats.EmptyObjectsRemoved} entrada(s) vacías removidas.");
+                }
+            }
+
+            // 1c. Compilación SLK (Unidades/Objetos -> tablas SLK nativas para acelerar carga en WC3)
+            if (options.OptimizeSlkObjects)
+            {
+                var slkStats = ObjectDataAndSlkOptimizer.CompileUnitsAndItemsToSlk(fileMap, settings);
+                result.SlkFieldsMigrated = slkStats.FieldsMigrated;
+                if (!string.IsNullOrEmpty(slkStats.SkipReason))
+                {
+                    result.LogLines.Add($"ℹ SLK omitido: {slkStats.SkipReason}");
+                }
+                else if (slkStats.FieldsMigrated > 0)
+                {
+                    result.LogLines.Add($"✓ Optimización SLK: {slkStats.FieldsMigrated} campo(s) migrados a {slkStats.SlkTablesWritten} tabla(s) SLK ({slkStats.CustomRowsCreated} filas custom).");
+                }
+            }
+
             // 2. Optimización de Script JASS (war3map.j / scripts\war3map.j)
             string? jassKey = fileMap.Keys.FirstOrDefault(k =>
                 k.Equals("war3map.j", StringComparison.OrdinalIgnoreCase) ||
@@ -252,6 +296,16 @@ public static class MapOptimizerService
                     result.InlinedStrings = inlinedCount;
                     if (inlinedCount > 0)
                         result.LogLines.Add($"✓ TRIGSTR inline: {inlinedCount} string(s) insertados directamente en JASS.");
+                }
+
+                if (options.AutoNullJassLocals)
+                {
+                    var an = JassAutoNullService.Apply(workingJass, settings.CommonJPath);
+                    if (!an.SkippedByDirective && an.NullStatementsAdded > 0)
+                    {
+                        workingJass = an.Script;
+                        result.LogLines.Add($"✓ Auto-Null anti-leaks: {an.NullStatementsAdded} limpieza(s) 'set x = null' en {an.FunctionsUpdated} función(es).");
+                    }
                 }
 
                 if (options.RemoveJassComments || options.CompactJassWhitespace || options.RemoveDebugLines)
@@ -317,7 +371,8 @@ public static class MapOptimizerService
 
                     if (kvp.Key.EndsWith(".w3i", StringComparison.OrdinalIgnoreCase) ||
                         ObjectDataFiles.Contains(kvp.Key.ToLowerInvariant()) ||
-                        kvp.Key.EndsWith(".w3r", StringComparison.OrdinalIgnoreCase))
+                        kvp.Key.EndsWith(".w3r", StringComparison.OrdinalIgnoreCase) ||
+                        kvp.Key.EndsWith(".slk", StringComparison.OrdinalIgnoreCase))
                     {
                         var txt = Encoding.Latin1.GetString(kvp.Value);
                         foreach (Match m in Regex.Matches(txt, @"TRIGSTR_(\d+)"))
@@ -339,6 +394,127 @@ public static class MapOptimizerService
                 {
                     fileMap["war3map.wts"] = Encoding.UTF8.GetBytes(SerializeWts(kept));
                     result.LogLines.Add($"✓ war3map.wts reducido: {beforeWts} → {kept.Count} strings.");
+                }
+            }
+
+            // 3b. Optimización de modelos 3D (.mdx) + detección de texturas usadas por modelos
+            var modelReferencedTextures = new ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase);
+            var mdxKeys = fileMap.Keys.Where(k => k.EndsWith(".mdx", StringComparison.OrdinalIgnoreCase)).ToList();
+            if (mdxKeys.Count > 0)
+            {
+                int mdxCleaned = 0;
+                int mdxZeroedBytes = 0;
+                int mdxKeyModels = 0;
+                int mdxKeysRemoved = 0;
+                long mdxBytesSaved = 0;
+                var mdxUpdates = new ConcurrentDictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+
+                Parallel.ForEach(mdxKeys, key =>
+                {
+                    var orig = fileMap[key];
+                    foreach (var tex in MdxOptimizerService.ExtractReferencedTextures(orig))
+                        modelReferencedTextures.TryAdd(tex, 0);
+
+                    byte[] working = orig;
+                    bool modified = false;
+
+                    if (options.CleanMdxModels)
+                    {
+                        var copy = (byte[])working.Clone();
+                        if (MdxOptimizerService.CleanStringGarbage(copy, out int zeroed))
+                        {
+                            working = copy;
+                            modified = true;
+                            Interlocked.Increment(ref mdxCleaned);
+                            Interlocked.Add(ref mdxZeroedBytes, zeroed);
+                        }
+                    }
+
+                    if (options.ReduceMdxKeyframes)
+                    {
+                        var reduced = MdxOptimizerService.ReduceRedundantKeyframes(working, out int kb, out int ka);
+                        if (reduced != null && ka < kb)
+                        {
+                            Interlocked.Add(ref mdxBytesSaved, working.Length - reduced.Length);
+                            Interlocked.Add(ref mdxKeysRemoved, kb - ka);
+                            Interlocked.Increment(ref mdxKeyModels);
+                            working = reduced;
+                            modified = true;
+                        }
+                    }
+
+                    if (modified)
+                        mdxUpdates[key] = working;
+                });
+
+                foreach (var kv in mdxUpdates)
+                    fileMap[kv.Key] = kv.Value;
+
+                result.MdxModelsCleaned = mdxCleaned;
+                result.MdxKeysRemoved = mdxKeysRemoved;
+                if (mdxCleaned > 0)
+                    result.LogLines.Add($"✓ Modelos MDX limpiados: {mdxCleaned} archivo(s) ({FormatBytes(mdxZeroedBytes)} de basura en strings puesta a cero).");
+                if (mdxKeysRemoved > 0)
+                    result.LogLines.Add($"✓ Animaciones MDX optimizadas: {mdxKeysRemoved} keyframes redundantes eliminados en {mdxKeyModels} modelo(s) (-{FormatBytes(mdxBytesSaved)}).");
+            }
+
+            // 3c. Optimización de texturas e iconos (.blp) — nunca toca war3mapMap.blp (minimapa)
+            bool runBlpPass = options.StripIconMipmaps || options.MaxModelTextureSize > 0 || options.BlpJpegQuality >= 30;
+            if (runBlpPass)
+            {
+                var blpKeys = fileMap.Keys
+                    .Where(k => k.EndsWith(".blp", StringComparison.OrdinalIgnoreCase) &&
+                                !k.Equals("war3mapMap.blp", StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+
+                if (blpKeys.Count > 0)
+                {
+                    int blpOptimized = 0;
+                    int blpDownscaled = 0;
+                    long blpBeforeBytes = 0;
+                    long blpAfterBytes = 0;
+                    var blpUpdates = new ConcurrentDictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+
+                    Parallel.ForEach(blpKeys, key =>
+                    {
+                        var src = fileMap[key];
+                        Interlocked.Add(ref blpBeforeBytes, src.Length);
+
+                        string norm = key.Replace('/', '\\');
+                        bool isUsedByModel = modelReferencedTextures.ContainsKey(norm);
+                        bool isIcon = !isUsedByModel && BlpOptimizerService.IsLikelyUiIcon(norm);
+
+                        var opt = BlpOptimizerService.OptimizeBlp(
+                            src,
+                            isIcon,
+                            options.StripIconMipmaps,
+                            options.MaxModelTextureSize,
+                            options.BlpJpegQuality,
+                            out bool downscaled);
+
+                        if (opt != null && (downscaled || opt.Length < src.Length))
+                        {
+                            blpUpdates[key] = opt;
+                            Interlocked.Increment(ref blpOptimized);
+                            if (downscaled) Interlocked.Increment(ref blpDownscaled);
+                            Interlocked.Add(ref blpAfterBytes, opt.Length);
+                        }
+                        else
+                        {
+                            Interlocked.Add(ref blpAfterBytes, src.Length);
+                        }
+                    });
+
+                    foreach (var kv in blpUpdates)
+                        fileMap[kv.Key] = kv.Value;
+
+                    result.BlpTexturesOptimized = blpOptimized;
+                    if (blpOptimized > 0)
+                    {
+                        long savedTex = Math.Max(0, blpBeforeBytes - blpAfterBytes);
+                        string dsNote = blpDownscaled > 0 ? $", {blpDownscaled} reescalada(s)" : string.Empty;
+                        result.LogLines.Add($"✓ Texturas/Iconos BLP optimizados: {blpOptimized}/{blpKeys.Count} archivo(s){dsNote} ({FormatBytes(blpBeforeBytes)} → {FormatBytes(blpAfterBytes)}, -{FormatBytes(savedTex)}).");
+                    }
                 }
             }
 
@@ -366,6 +542,12 @@ public static class MapOptimizerService
             {
                 removedCount++;
                 result.LogLines.Add("✓ Eliminado war3map.w3c");
+            }
+
+            if (options.RemoveEditorRegionsFile && fileMap.Remove("war3map.w3r"))
+            {
+                removedCount++;
+                result.LogLines.Add("✓ Eliminado war3map.w3r");
             }
 
             if (options.RemoveMapPreviewImage && fileMap.Remove("war3mapPreview.tga"))

@@ -73,9 +73,18 @@
                 <TextBlock x:Name="TxtNumericError" Foreground="#EF4444" FontSize="11" Margin="0,4,0,0" FontWeight="SemiBold" Visibility="Collapsed"/>
             </StackPanel>
 
-            <!-- 3. MODO TEXTO MULTILÍNEA / STRINGS LIBRES (NOMBRES, HABILIDADES, TOOLTIPS) -->
+            <!-- 3. MODO TEXTO MULTILÍNEA / STRINGS LIBRES (NOMBRES, HABILIDADES, TOOLTIPS CON COLORIZER) -->
             <Grid x:Name="PnlString" Visibility="Visible">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+
+                <WrapPanel x:Name="PnlQuickColors" Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,5"/>
+
                 <TextBox x:Name="TxtValue"
+                         Grid.Row="1"
                          Padding="8"
                          FontSize="12"
                          FontFamily="Segoe UI"
@@ -85,7 +94,23 @@
                          BorderBrush="{DynamicResource Win10Border}"
                          BorderThickness="1"
                          Background="{DynamicResource ThemeInputBg}"
-                         Foreground="{DynamicResource ThemeInputText}"/>
+                         Foreground="{DynamicResource ThemeInputText}"
+                         TextChanged="TxtValue_TextChanged"/>
+
+                <Border Grid.Row="2"
+                        Background="#0A0D12"
+                        BorderBrush="#C8A858"
+                        BorderThickness="1"
+                        Padding="8,5"
+                        MaxHeight="82"
+                        Margin="0,6,0,0">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                        <TextBlock x:Name="TxtStringLivePreview"
+                                   Foreground="#F2F2F2"
+                                   FontSize="12"
+                                   TextWrapping="Wrap"/>
+                    </ScrollViewer>
+                </Border>
             </Grid>
         </Grid>
 
