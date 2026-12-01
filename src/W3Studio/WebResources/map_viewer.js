@@ -237,6 +237,17 @@
     });
   }
 
+  function sampleCameraTargetHeight(x, y) {
+    if (!viewer || !viewer.map) return 0;
+    if (typeof viewer.map.cameraHeightAt === 'function') {
+      return viewer.map.cameraHeightAt(x, y);
+    }
+    if (typeof viewer.map.heightAt === 'function') {
+      return viewer.map.heightAt(x, y);
+    }
+    return 0;
+  }
+
   function updateCamera() {
     if (!viewer || !viewer.map || !viewer.map.worldScene) return;
 
@@ -371,8 +382,12 @@
     if (len < 1e-6) return null;
     dx /= len; dy /= len; dz /= len;
 
-    let hasHeight = typeof viewer.map.heightAt === 'function';
-    let step = 64;
+    let useRawTerrain = brushState && brushState.active && typeof viewer.map.terrainHeightAt === 'function';
+    let sampleHeight = useRawTerrain
+      ? (x, y) => viewer.map.terrainHeightAt(x, y)
+      : (typeof viewer.map.heightAt === 'function' ? (x, y) => viewer.map.heightAt(x, y) : () => 0);
+    let hasWalkables = !useRawTerrain && !!(viewer.map._w3sWalkableSurfaces && viewer.map._w3sWalkableSurfaces.count > 0);
+    let step = hasWalkables ? 32 : 64;
     let maxDist = Math.max(cameraState.distance * 4, 16000);
     let prevT = 20;
 
@@ -380,7 +395,7 @@
       let px = p0[0] + dx * t;
       let py = p0[1] + dy * t;
       let pz = p0[2] + dz * t;
-      let th = hasHeight ? viewer.map.heightAt(px, py) : 0;
+      let th = sampleHeight(px, py);
       if (pz <= th) {
         let lo = prevT;
         let hi = t;
@@ -389,14 +404,14 @@
           let mx = p0[0] + dx * mid;
           let my = p0[1] + dy * mid;
           let mz = p0[2] + dz * mid;
-          let mh = hasHeight ? viewer.map.heightAt(mx, my) : 0;
+          let mh = sampleHeight(mx, my);
           if (mz <= mh) hi = mid;
           else lo = mid;
         }
         let ft = 0.5 * (lo + hi);
         let hx = p0[0] + dx * ft;
         let hy = p0[1] + dy * ft;
-        let hz = hasHeight ? viewer.map.heightAt(hx, hy) : 0;
+        let hz = sampleHeight(hx, hy);
         return [hx, hy, hz];
       }
       prevT = t;
@@ -407,7 +422,7 @@
       if (tPlane > 0) {
         let hx = p0[0] + dx * tPlane;
         let hy = p0[1] + dy * tPlane;
-        let hz = hasHeight ? viewer.map.heightAt(hx, hy) : (cameraState.target[2] || 0);
+        let hz = typeof viewer.map.heightAt === 'function' ? sampleHeight(hx, hy) : (cameraState.target[2] || 0);
         return [hx, hy, hz];
       }
     }
@@ -2464,9 +2479,7 @@
 
       cameraState.target[0] += (dirX[0] / lenX) * sw + (dirY[0] / lenY) * sh;
       cameraState.target[1] += (dirX[1] / lenX) * sw + (dirY[1] / lenY) * sh;
-      if (typeof viewer.map.heightAt === 'function') {
-        cameraState.target[2] = viewer.map.heightAt(cameraState.target[0], cameraState.target[1]);
-      }
+      cameraState.target[2] = sampleCameraTargetHeight(cameraState.target[0], cameraState.target[1]);
       updateCamera();
     }
   });
@@ -2488,7 +2501,7 @@
     if (viewer && viewer.map && viewer.map.centerOffset && viewer.map.mapSize) {
       let cx = viewer.map.centerOffset[0] + (viewer.map.mapSize[0] - 1) * 64;
       let cy = viewer.map.centerOffset[1] + (viewer.map.mapSize[1] - 1) * 64;
-      let cz = typeof viewer.map.heightAt === 'function' ? viewer.map.heightAt(cx, cy) : 0;
+      let cz = sampleCameraTargetHeight(cx, cy);
       cameraState.target = [cx, cy, cz];
     }
   }
@@ -2584,9 +2597,7 @@
         if (typeof data.x === 'number' && typeof data.y === 'number') {
           cameraState.target[0] = data.x;
           cameraState.target[1] = data.y;
-          if (viewer && viewer.map && typeof viewer.map.heightAt === 'function') {
-            cameraState.target[2] = viewer.map.heightAt(data.x, data.y);
-          }
+          cameraState.target[2] = sampleCameraTargetHeight(data.x, data.y);
           updateCamera();
         }
       } else if (data.action === 'set_camera_params') {
@@ -2600,6 +2611,10 @@
       } else if (data.action === 'set_lighting') {
         if (typeof window.setW3LightingPreset === 'function') {
           window.setW3LightingPreset(data.preset);
+        }
+      } else if (data.action === 'set_sky') {
+        if (typeof window.setW3SkyModel === 'function') {
+          window.setW3SkyModel(data.sky);
         }
       } else if (data.action === 'set_terrain_brush') {
         brushState.active = !!data.active;
@@ -2676,9 +2691,7 @@
           }
         }
       } else if (data.action === 'focus_world_point') {
-        let hz = (viewer && viewer.map && typeof viewer.map.heightAt === 'function')
-          ? viewer.map.heightAt(data.x, data.y)
-          : 0;
+        let hz = sampleCameraTargetHeight(data.x, data.y);
         cameraState.target = [data.x, data.y, hz];
         if (typeof data.distance === 'number') cameraState.distance = data.distance;
         updateCamera();
@@ -2724,9 +2737,7 @@
         cameraPreviewState.selectedIndex = typeof data.index === 'number' ? data.index : -1;
         if (data.focus && cameraPreviewState.selectedIndex >= 0 && cameraPreviewState.selectedIndex < cameraPreviewState.cameras.length) {
           let c = cameraPreviewState.cameras[cameraPreviewState.selectedIndex];
-          let hz = (viewer && viewer.map && typeof viewer.map.heightAt === 'function')
-            ? viewer.map.heightAt(c.targetX, c.targetY)
-            : 0;
+          let hz = sampleCameraTargetHeight(c.targetX, c.targetY);
           cameraState.target = [c.targetX, c.targetY, hz + (c.zOffset || 0)];
           cameraState.distance = Math.max(300, Math.min(18000, c.distance || 1650));
           let rot = typeof c.rotation === 'number' ? c.rotation : 90;
@@ -2745,9 +2756,7 @@
           if (reg) {
             let cx = (reg.left + reg.right) * 0.5;
             let cy = (reg.bottom + reg.top) * 0.5;
-            let hz = (viewer && viewer.map && typeof viewer.map.heightAt === 'function')
-              ? viewer.map.heightAt(cx, cy)
-              : 0;
+            let hz = sampleCameraTargetHeight(cx, cy);
             cameraState.target = [cx, cy, hz];
             if (typeof data.distance === 'number') cameraState.distance = data.distance;
             updateCamera();
@@ -2755,9 +2764,7 @@
         }
       } else if (data.action === 'focus_camera_preset' && data.camera) {
         let c = data.camera;
-        let hz = (viewer && viewer.map && typeof viewer.map.heightAt === 'function')
-          ? viewer.map.heightAt(c.targetX, c.targetY)
-          : 0;
+        let hz = sampleCameraTargetHeight(c.targetX, c.targetY);
         cameraState.target = [c.targetX, c.targetY, hz + (c.zOffset || 0)];
         cameraState.distance = Math.max(300, Math.min(18000, c.distance || 1650));
         let rot = typeof c.rotation === 'number' ? c.rotation : 90;
@@ -2767,9 +2774,7 @@
         cameraState.verticalAngle = Math.min(Math.max(0.08, ((aoa - 270) * Math.PI) / 180), Math.PI / 2 - 0.04);
         updateCamera();
       } else if (data.action === 'request_camera_state') {
-        let hz = (viewer && viewer.map && typeof viewer.map.heightAt === 'function')
-          ? viewer.map.heightAt(cameraState.target[0], cameraState.target[1])
-          : 0;
+        let hz = sampleCameraTargetHeight(cameraState.target[0], cameraState.target[1]);
         let rot = 90 + (cameraState.horizontalAngle * 180) / Math.PI;
         rot = ((rot % 360) + 360) % 360;
         let aoa = 270 + (cameraState.verticalAngle * 180) / Math.PI;
@@ -2860,46 +2865,171 @@
     postMsg({ type: 'map_engine_script_loaded' });
   }
 
-  window.__w3sGetVisualState = () => ({
-    layerState: Object.assign({}, layerState),
-    hasPathing: !!(viewer && viewer.map && viewer.map._w3sPathing),
-    pathingSize: viewer && viewer.map && viewer.map._w3sPathing
-      ? [viewer.map._w3sPathing.width, viewer.map._w3sPathing.height]
-      : null,
-    visuals: viewer && viewer.map ? viewer.map._w3sVisuals : null
-  });
-
-  // Render loop (pause GPU work while window/tab is hidden or covered by Object Editor, pulsing frames on live Object Editor edits)
+  // Block O1: Adaptive Idle/Interactive Frame Pacing + Live Performance Telemetry
+  // Full 60 FPS during any camera/brush/selection/keyboard/host interaction; smoothly steps down
+  // to 20 FPS after 2.5 s of idle time to save GPU/CPU while keeping water/animations alive.
   let renderRafId = 0;
+  let idleTimerId = 0;
   let hostRenderPaused = false;
   let pulseRenderFrames = 0;
+  let lastInteractionMs = performance.now();
+  let lastRenderFrameMs = 0;
+  let idleFpsCap = 20;
+  let idleThresholdMs = 2500;
+  let fpsFrameCount = 0;
+  let fpsWindowStart = performance.now();
+  let measuredFps = 60;
+
+  function markViewportInteractive() {
+    lastInteractionMs = performance.now();
+    if (idleTimerId) {
+      clearTimeout(idleTimerId);
+      idleTimerId = 0;
+      ensureRenderLoop();
+    }
+  }
+
+  function isViewportIdle(nowMs) {
+    if (idleFpsCap <= 0) return false;
+    if (pulseRenderFrames > 0) return false;
+    if (cameraState && (cameraState.dragging || cameraState.orbiting || cameraState.keysPressed)) {
+      if (cameraState.dragging || cameraState.orbiting) return false;
+      if (cameraState.keysPressed && cameraState.keysPressed.size > 0) return false;
+    }
+    if (brushState && (brushState.isPainting || brushState.inFlightCount > 0)) return false;
+    return (nowMs - lastInteractionMs) >= idleThresholdMs;
+  }
+
+  function scheduleNextFrame(nowMs) {
+    if (document.hidden || (hostRenderPaused && pulseRenderFrames <= 0)) return;
+    if (isViewportIdle(nowMs)) {
+      const targetInterval = 1000 / idleFpsCap;
+      const elapsed = lastRenderFrameMs > 0 ? (nowMs - lastRenderFrameMs) : targetInterval;
+      const waitMs = Math.max(4, targetInterval - elapsed);
+      idleTimerId = window.setTimeout(() => {
+        idleTimerId = 0;
+        if (!document.hidden && (!hostRenderPaused || pulseRenderFrames > 0) && !renderRafId) {
+          renderRafId = requestAnimationFrame(step);
+        }
+      }, waitMs);
+    } else {
+      renderRafId = requestAnimationFrame(step);
+    }
+  }
+
   function step(nowMs) {
     renderRafId = 0;
     if (document.hidden || (hostRenderPaused && pulseRenderFrames <= 0)) return;
     if (pulseRenderFrames > 0) pulseRenderFrames--;
-    renderRafId = requestAnimationFrame(step);
+
+    lastRenderFrameMs = nowMs;
+    fpsFrameCount++;
+    const fpsDt = nowMs - fpsWindowStart;
+    if (fpsDt >= 1000) {
+      measuredFps = Math.round((fpsFrameCount * 1000) / fpsDt);
+      fpsFrameCount = 0;
+      fpsWindowStart = nowMs;
+    }
+
     viewer.updateAndRender();
     drawViewportOverlays(nowMs);
+    scheduleNextFrame(performance.now());
   }
+
   function ensureRenderLoop() {
-    if (!document.hidden && (!hostRenderPaused || pulseRenderFrames > 0) && !renderRafId) {
+    if (!document.hidden && (!hostRenderPaused || pulseRenderFrames > 0) && !renderRafId && !idleTimerId) {
       renderRafId = requestAnimationFrame(step);
     }
   }
+
   window._w3sPulseRender = function (frames) {
     pulseRenderFrames = Math.max(pulseRenderFrames, typeof frames === 'number' ? frames : 45);
+    markViewportInteractive();
     ensureRenderLoop();
   };
+
+  window.__w3sPerf = {
+    getStats() {
+      const culler = viewer && viewer.map ? viewer.map._w3sTerrainCull : null;
+      const glTracker = viewer && viewer.gl ? viewer.gl._w3sPipelineTracker : null;
+      return {
+        fps: measuredFps,
+        idleMode: isViewportIdle(performance.now()),
+        idleFpsCap,
+        terrainCulling: culler ? culler.getStats() : null,
+        glRedundantCallsSkipped: glTracker ? glTracker.redundantSkipped : 0
+      };
+    },
+    setTerrainCulling(enabled) {
+      const culler = viewer && viewer.map ? viewer.map._w3sTerrainCull : null;
+      if (culler) {
+        culler.enabled = !!enabled;
+        culler._dirtyRuns = true;
+        markViewportInteractive();
+      }
+    },
+    setHoldRuns(hold) {
+      const culler = viewer && viewer.map ? viewer.map._w3sTerrainCull : null;
+      if (culler) {
+        culler.holdRuns = !!hold;
+        markViewportInteractive();
+      }
+    },
+    setIdleFpsCap(cap) {
+      idleFpsCap = Math.max(0, Number(cap) || 0);
+      markViewportInteractive();
+    }
+  };
+
+  window.__w3sGetVisualState = () => {
+    const map = viewer && viewer.map ? viewer.map : null;
+    const sky = map && map._w3sSkyDome ? map._w3sSkyDome : null;
+    const shoreTotal = map && Array.isArray(map._w3sShoreRecords) ? map._w3sShoreRecords.length : 0;
+    const shoreVisible = map && typeof map._w3sShoreVisibleCount === 'number' ? map._w3sShoreVisibleCount : shoreTotal;
+    return {
+      layerState: Object.assign({}, layerState),
+      hasPathing: !!(map && map._w3sPathing),
+      pathingSize: map && map._w3sPathing
+        ? [map._w3sPathing.width, map._w3sPathing.height]
+        : null,
+      visuals: map ? map._w3sVisuals : null,
+      sky: {
+        active: !!(sky && sky.active),
+        modelPath: sky ? (sky.modelPath || '') : '',
+        detectedPath: map ? (map._w3sDetectedSkyPath || '') : ''
+      },
+      shorelines: {
+        total: shoreTotal,
+        visible: shoreVisible
+      },
+      walkables: map && map._w3sWalkableSurfaces
+        ? map._w3sWalkableSurfaces.getStats()
+        : { count: 0, triangles: 0 },
+      perf: window.__w3sPerf.getStats()
+    };
+  };
+
+  ['pointerdown', 'pointermove', 'wheel', 'keydown', 'keyup'].forEach((evt) => {
+    window.addEventListener(evt, markViewportInteractive, { passive: true });
+  });
+
   if (window.chrome && window.chrome.webview) {
     window.chrome.webview.addEventListener('message', (ev) => {
+      markViewportInteractive();
       if (ev.data && ev.data.action === 'set_render_paused') {
         hostRenderPaused = !!ev.data.paused;
         ensureRenderLoop();
       }
     });
   }
-  document.addEventListener('visibilitychange', ensureRenderLoop);
-  window.addEventListener('focus', ensureRenderLoop);
+  document.addEventListener('visibilitychange', () => {
+    markViewportInteractive();
+    ensureRenderLoop();
+  });
+  window.addEventListener('focus', () => {
+    markViewportInteractive();
+    ensureRenderLoop();
+  });
   ensureRenderLoop();
 
 })();

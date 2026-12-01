@@ -23,7 +23,384 @@
 
   // =========================================================================
   // 0. Helpers: War3MapViewer.w3i, DNC MDX parser, TerrainLights INI, UberSplats
+  //    + Block O1: Terrain Frustum Culling & WebGL Pipeline State Mirror
+  //      (adapted from OpenWar3, MIT License — github.com/elevchyt/openwar3)
   // =========================================================================
+
+  const CULL_BLOCK_SIZE = 8;
+  const CULL_CELL_SIZE = 128;
+  const CULL_Z_PAD = 2 * CULL_CELL_SIZE;
+
+  class TerrainFrustumCuller {
+    constructor(columns, rows, centerOffset, corners, waterHeightOffset) {
+      this.cellCols = Math.max(0, columns | 0);
+      this.cellRows = Math.max(0, rows | 0);
+      this.blockCols = Math.ceil(this.cellCols / CULL_BLOCK_SIZE) || 1;
+      this.blockRows = Math.ceil(this.cellRows / CULL_BLOCK_SIZE) || 1;
+      this.boxes = new Float32Array(this.blockCols * this.blockRows * 6);
+      this.runBuf = new Int32Array(Math.max(1, this.cellRows) * 2);
+      this.bandFirst = new Int32Array(this.blockRows).fill(-1);
+      this.bandLast = new Int32Array(this.blockRows).fill(-1);
+      this.originX = (centerOffset && centerOffset[0]) || 0;
+      this.originY = (centerOffset && centerOffset[1]) || 0;
+      this.waterHeightOffset = Number.isFinite(waterHeightOffset) ? waterHeightOffset : 0;
+      this.runCount = 0;
+      this.visibleCells = 0;
+      this.enabled = true;
+      this.holdRuns = false;
+      this._dirtyRuns = true;
+      this._lastVp = new Float32Array(16);
+      this._hasLastVp = false;
+      this._cornersRef = corners || null;
+
+      if (corners && this.cellCols > 0 && this.cellRows > 0) {
+        this.rebuildAllBoxes(corners, this.waterHeightOffset);
+      }
+    }
+
+    get totalCells() {
+      return this.cellCols * this.cellRows;
+    }
+
+    _computeBlockBox(bx, by, corners, waterOff) {
+      const x0 = bx * CULL_BLOCK_SIZE;
+      const y0 = by * CULL_BLOCK_SIZE;
+      const x1 = Math.min(this.cellCols, x0 + CULL_BLOCK_SIZE);
+      const y1 = Math.min(this.cellRows, y0 + CULL_BLOCK_SIZE);
+      const maxCornerY = corners.length - 1;
+      let minZ = Infinity;
+      let maxZ = -Infinity;
+
+      for (let y = y0; y <= y1; y++) {
+        const row = corners[y <= maxCornerY ? y : maxCornerY];
+        if (!row) continue;
+        const maxCornerX = row.length - 1;
+        for (let x = x0; x <= x1; x++) {
+          const c = row[x <= maxCornerX ? x : maxCornerX];
+          if (!c) continue;
+          const gz = ((c.groundHeight || 0) + ((c.layerHeight !== undefined ? c.layerHeight : 2) - 2)) * CULL_CELL_SIZE;
+          if (gz < minZ) minZ = gz;
+          if (gz > maxZ) maxZ = gz;
+          if (c.waterHeight !== undefined && Number.isFinite(c.waterHeight)) {
+            const wz = (c.waterHeight + waterOff) * CULL_CELL_SIZE;
+            if (wz < minZ) minZ = wz;
+            if (wz > maxZ) maxZ = wz;
+          }
+        }
+      }
+
+      if (!Number.isFinite(minZ) || !Number.isFinite(maxZ)) {
+        minZ = -512;
+        maxZ = 512;
+      }
+
+      const idx = (by * this.blockCols + bx) * 6;
+      this.boxes[idx] = this.originX + x0 * CULL_CELL_SIZE;
+      this.boxes[idx + 1] = this.originY + y0 * CULL_CELL_SIZE;
+      this.boxes[idx + 2] = minZ - CULL_Z_PAD;
+      this.boxes[idx + 3] = this.originX + x1 * CULL_CELL_SIZE;
+      this.boxes[idx + 4] = this.originY + y1 * CULL_CELL_SIZE;
+      this.boxes[idx + 5] = maxZ + CULL_Z_PAD;
+    }
+
+    rebuildAllBoxes(corners, waterHeightOffset) {
+      this._cornersRef = corners;
+      if (Number.isFinite(waterHeightOffset)) this.waterHeightOffset = waterHeightOffset;
+      if (!corners || corners.length === 0) return;
+      for (let by = 0; by < this.blockRows; by++) {
+        for (let bx = 0; bx < this.blockCols; bx++) {
+          this._computeBlockBox(bx, by, corners, this.waterHeightOffset);
+        }
+      }
+      this._dirtyRuns = true;
+    }
+
+    updateRegion(minCornerX, maxCornerX, minCornerY, maxCornerY, corners) {
+      const c = corners || this._cornersRef;
+      if (!c || c.length === 0) return;
+      const bx0 = Math.max(0, Math.floor(Math.max(0, (minCornerX | 0) - 1) / CULL_BLOCK_SIZE));
+      const bx1 = Math.min(this.blockCols - 1, Math.floor(Math.max(0, maxCornerX | 0) / CULL_BLOCK_SIZE));
+      const by0 = Math.max(0, Math.floor(Math.max(0, (minCornerY | 0) - 1) / CULL_BLOCK_SIZE));
+      const by1 = Math.min(this.blockRows - 1, Math.floor(Math.max(0, maxCornerY | 0) / CULL_BLOCK_SIZE));
+      for (let by = by0; by <= by1; by++) {
+        for (let bx = bx0; bx <= bx1; bx++) {
+          this._computeBlockBox(bx, by, c, this.waterHeightOffset);
+        }
+      }
+      this._dirtyRuns = true;
+    }
+
+    _blockVisible(planes, i) {
+      const b = this.boxes;
+      for (let p = 0; p < 6; p++) {
+        const plane = planes[p];
+        if (!plane) continue;
+        const a = plane[0];
+        const c = plane[1];
+        const d = plane[2];
+        const x = a >= 0 ? b[i + 3] : b[i];
+        const y = c >= 0 ? b[i + 4] : b[i + 1];
+        const z = d >= 0 ? b[i + 5] : b[i + 2];
+        if (a * x + c * y + d * z + plane[3] < 0) return false;
+      }
+      return true;
+    }
+
+    updateIfNeeded(camera) {
+      if (!this.enabled || this.holdRuns || !camera || !camera.planes || camera.planes.length < 6) return;
+      const vp = camera.viewProjectionMatrix;
+      if (vp && vp.length >= 16 && !this._dirtyRuns && this._hasLastVp) {
+        let same = true;
+        for (let i = 0; i < 16; i++) {
+          if (Math.abs(vp[i] - this._lastVp[i]) > 1e-6) {
+            same = false;
+            break;
+          }
+        }
+        if (same) return;
+      }
+      this.update(camera);
+      if (vp && vp.length >= 16) {
+        for (let i = 0; i < 16; i++) this._lastVp[i] = vp[i];
+        this._hasLastVp = true;
+      }
+      this._dirtyRuns = false;
+    }
+
+    update(camera) {
+      if (this.holdRuns || !camera || !camera.planes) return;
+      const planes = camera.planes;
+      const runs = this.runBuf;
+      let n = 0;
+      let cells = 0;
+
+      for (let by = 0; by < this.blockRows; by++) {
+        let first = -1;
+        let last = -1;
+        for (let bx = 0; bx < this.blockCols; bx++) {
+          if (!this._blockVisible(planes, (by * this.blockCols + bx) * 6)) continue;
+          if (first < 0) first = bx;
+          last = bx;
+        }
+        this.bandFirst[by] = first;
+        this.bandLast[by] = last;
+        if (first < 0) continue;
+
+        const x0 = first * CULL_BLOCK_SIZE;
+        const x1 = Math.min(this.cellCols, (last + 1) * CULL_BLOCK_SIZE);
+        const count = x1 - x0;
+        const yEnd = Math.min(this.cellRows, (by + 1) * CULL_BLOCK_SIZE);
+        for (let y = by * CULL_BLOCK_SIZE; y < yEnd; y++) {
+          runs[n++] = y * this.cellCols + x0;
+          runs[n++] = count;
+          cells += count;
+        }
+      }
+
+      this.runCount = n;
+      this.visibleCells = cells;
+    }
+
+    overlaps(minX, minY, maxX, maxY) {
+      if (!this.enabled || this.holdRuns) return true;
+      const span = CULL_BLOCK_SIZE * CULL_CELL_SIZE;
+      const b0 = Math.max(0, Math.floor((minY - this.originY) / span));
+      const b1 = Math.min(this.blockRows - 1, Math.floor((maxY - this.originY) / span));
+      const c0 = Math.floor((minX - this.originX) / span);
+      const c1 = Math.floor((maxX - this.originX) / span);
+      for (let by = b0; by <= b1; by++) {
+        const first = this.bandFirst[by];
+        if (first >= 0 && c1 >= first && c0 <= this.bandLast[by]) return true;
+      }
+      return false;
+    }
+
+    runs() {
+      return this.runBuf.subarray(0, this.enabled ? this.runCount : 0);
+    }
+
+    getStats() {
+      const total = this.totalCells;
+      const vis = this.enabled ? this.visibleCells : total;
+      const savedPct = total > 0 ? Math.max(0, ((total - vis) / total) * 100) : 0;
+      return {
+        enabled: this.enabled,
+        holdRuns: this.holdRuns,
+        visibleCells: vis,
+        totalCells: total,
+        runs: this.enabled ? (this.runCount >> 1) : 1,
+        savedPercent: Math.round(savedPct * 10) / 10
+      };
+    }
+  }
+
+  function installGlPipelineStateTracker(gl) {
+    if (!gl) return null;
+    if (gl._w3sPipelineTracker) return gl._w3sPipelineTracker;
+
+    const origEnable = gl.enable.bind(gl);
+    const origDisable = gl.disable.bind(gl);
+    const origDepthFunc = gl.depthFunc.bind(gl);
+    const origDepthMask = gl.depthMask.bind(gl);
+    const origBlendFunc = gl.blendFunc.bind(gl);
+    const origBlendFuncSeparate = gl.blendFuncSeparate.bind(gl);
+    const origPolygonOffset = gl.polygonOffset.bind(gl);
+
+    const state = {
+      cullFace: !!gl.isEnabled(gl.CULL_FACE),
+      depthTest: !!gl.isEnabled(gl.DEPTH_TEST),
+      blend: !!gl.isEnabled(gl.BLEND),
+      polygonOffsetFill: !!gl.isEnabled(gl.POLYGON_OFFSET_FILL),
+      depthFunc: gl.getParameter(gl.DEPTH_FUNC),
+      depthMask: !!gl.getParameter(gl.DEPTH_WRITEMASK),
+      blendSrcRGB: gl.getParameter(gl.BLEND_SRC_RGB),
+      blendDstRGB: gl.getParameter(gl.BLEND_DST_RGB),
+      blendSrcAlpha: gl.getParameter(gl.BLEND_SRC_ALPHA),
+      blendDstAlpha: gl.getParameter(gl.BLEND_DST_ALPHA),
+      polygonOffsetFactor: gl.getParameter(gl.POLYGON_OFFSET_FACTOR),
+      polygonOffsetUnits: gl.getParameter(gl.POLYGON_OFFSET_UNITS)
+    };
+
+    const tracker = {
+      redundantSkipped: 0,
+      save() {
+        return {
+          cullFace: state.cullFace,
+          depthTest: state.depthTest,
+          blend: state.blend,
+          polygonOffsetFill: state.polygonOffsetFill,
+          depthFunc: state.depthFunc,
+          depthMask: state.depthMask,
+          blendSrcRGB: state.blendSrcRGB,
+          blendDstRGB: state.blendDstRGB,
+          blendSrcAlpha: state.blendSrcAlpha,
+          blendDstAlpha: state.blendDstAlpha,
+          polygonOffsetFactor: state.polygonOffsetFactor,
+          polygonOffsetUnits: state.polygonOffsetUnits
+        };
+      },
+      restore(prev) {
+        if (!prev) return;
+        if (prev.cullFace !== state.cullFace) (prev.cullFace ? gl.enable(gl.CULL_FACE) : gl.disable(gl.CULL_FACE));
+        if (prev.depthTest !== state.depthTest) (prev.depthTest ? gl.enable(gl.DEPTH_TEST) : gl.disable(gl.DEPTH_TEST));
+        if (prev.blend !== state.blend) (prev.blend ? gl.enable(gl.BLEND) : gl.disable(gl.BLEND));
+        if (prev.polygonOffsetFill !== state.polygonOffsetFill) {
+          prev.polygonOffsetFill ? gl.enable(gl.POLYGON_OFFSET_FILL) : gl.disable(gl.POLYGON_OFFSET_FILL);
+        }
+        if (prev.depthFunc !== state.depthFunc) gl.depthFunc(prev.depthFunc);
+        if (prev.depthMask !== state.depthMask) gl.depthMask(prev.depthMask);
+        if (
+          prev.blendSrcRGB !== state.blendSrcRGB ||
+          prev.blendDstRGB !== state.blendDstRGB ||
+          prev.blendSrcAlpha !== state.blendSrcAlpha ||
+          prev.blendDstAlpha !== state.blendDstAlpha
+        ) {
+          gl.blendFuncSeparate(prev.blendSrcRGB, prev.blendDstRGB, prev.blendSrcAlpha, prev.blendDstAlpha);
+        }
+        if (
+          prev.polygonOffsetFactor !== state.polygonOffsetFactor ||
+          prev.polygonOffsetUnits !== state.polygonOffsetUnits
+        ) {
+          gl.polygonOffset(prev.polygonOffsetFactor, prev.polygonOffsetUnits);
+        }
+      }
+    };
+
+    gl.enable = function (cap) {
+      if (cap === gl.CULL_FACE) { if (state.cullFace) { tracker.redundantSkipped++; return; } state.cullFace = true; }
+      else if (cap === gl.DEPTH_TEST) { if (state.depthTest) { tracker.redundantSkipped++; return; } state.depthTest = true; }
+      else if (cap === gl.BLEND) { if (state.blend) { tracker.redundantSkipped++; return; } state.blend = true; }
+      else if (cap === gl.POLYGON_OFFSET_FILL) { if (state.polygonOffsetFill) { tracker.redundantSkipped++; return; } state.polygonOffsetFill = true; }
+      origEnable(cap);
+    };
+
+    gl.disable = function (cap) {
+      if (cap === gl.CULL_FACE) { if (!state.cullFace) { tracker.redundantSkipped++; return; } state.cullFace = false; }
+      else if (cap === gl.DEPTH_TEST) { if (!state.depthTest) { tracker.redundantSkipped++; return; } state.depthTest = false; }
+      else if (cap === gl.BLEND) { if (!state.blend) { tracker.redundantSkipped++; return; } state.blend = false; }
+      else if (cap === gl.POLYGON_OFFSET_FILL) { if (!state.polygonOffsetFill) { tracker.redundantSkipped++; return; } state.polygonOffsetFill = false; }
+      origDisable(cap);
+    };
+
+    gl.depthFunc = function (func) {
+      if (state.depthFunc === func) { tracker.redundantSkipped++; return; }
+      state.depthFunc = func;
+      origDepthFunc(func);
+    };
+
+    gl.depthMask = function (flag) {
+      const b = !!flag;
+      if (state.depthMask === b) { tracker.redundantSkipped++; return; }
+      state.depthMask = b;
+      origDepthMask(b);
+    };
+
+    gl.blendFunc = function (sfactor, dfactor) {
+      if (
+        state.blendSrcRGB === sfactor && state.blendDstRGB === dfactor &&
+        state.blendSrcAlpha === sfactor && state.blendDstAlpha === dfactor
+      ) {
+        tracker.redundantSkipped++;
+        return;
+      }
+      state.blendSrcRGB = sfactor;
+      state.blendDstRGB = dfactor;
+      state.blendSrcAlpha = sfactor;
+      state.blendDstAlpha = dfactor;
+      origBlendFunc(sfactor, dfactor);
+    };
+
+    gl.blendFuncSeparate = function (srcRGB, dstRGB, srcAlpha, dstAlpha) {
+      if (
+        state.blendSrcRGB === srcRGB && state.blendDstRGB === dstRGB &&
+        state.blendSrcAlpha === srcAlpha && state.blendDstAlpha === dstAlpha
+      ) {
+        tracker.redundantSkipped++;
+        return;
+      }
+      state.blendSrcRGB = srcRGB;
+      state.blendDstRGB = dstRGB;
+      state.blendSrcAlpha = srcAlpha;
+      state.blendDstAlpha = dstAlpha;
+      origBlendFuncSeparate(srcRGB, dstRGB, srcAlpha, dstAlpha);
+    };
+
+    gl.polygonOffset = function (factor, units) {
+      if (state.polygonOffsetFactor === factor && state.polygonOffsetUnits === units) {
+        tracker.redundantSkipped++;
+        return;
+      }
+      state.polygonOffsetFactor = factor;
+      state.polygonOffsetUnits = units;
+      origPolygonOffset(factor, units);
+    };
+
+    gl._w3sPipelineTracker = tracker;
+    return tracker;
+  }
+
+  function initTerrainCullerForMap(map) {
+    if (!map || !map.corners || !map.columns || !map.rows) return null;
+    const prev = map._w3sTerrainCull;
+    const culler = new TerrainFrustumCuller(
+      map.columns,
+      map.rows,
+      map.centerOffset,
+      map.corners,
+      map.waterHeightOffset || 0
+    );
+    if (prev) {
+      culler.enabled = prev.enabled;
+      culler.holdRuns = prev.holdRuns;
+    }
+    map._w3sTerrainCull = culler;
+    return culler;
+  }
+
+  if (typeof window !== "undefined") {
+    window.W3StudioTerrainCuller = TerrainFrustumCuller;
+    window.W3StudioInstallGlPipelineStateTracker = installGlPipelineStateTracker;
+  }
   const SHORE_DEPTH = 24.5;
   const MAP_FLAG_CLIFF_SHORES = 0x0800;
   const MAP_FLAG_ROLLING_SHORES = 0x1000;
@@ -257,6 +634,9 @@
       buf = new Uint8Array(shdW * shdH);
     }
 
+    // Preserve pre-boundary shadow map so live Boundary brush erase restores original shadows
+    map._w3sShadowBaseBuf = new Uint8Array(buf);
+
     if (map.corners) {
       const cols = map.columns | 0;
       const rows = map.rows | 0;
@@ -309,7 +689,49 @@
     map.hasStaticShadowMap = true;
   }
 
-  function applyBoundaryToShadowMap(map) {
+  function refreshBoundaryOnShadowWorkBuf(map, minX, maxX, minY, maxY) {
+    if (!map || !map.corners || !map.columns || !map.rows) return false;
+    const cols = map.columns | 0;
+    const rows = map.rows | 0;
+    const shdW = cols * 4;
+    const shdH = rows * 4;
+    if (!map._w3sShadowWorkBuf || map._w3sShadowWorkBuf.length !== shdW * shdH) {
+      ensureLiveShadowWorkBuf(map);
+      return true;
+    }
+    const buf = map._w3sShadowWorkBuf;
+    const base = map._w3sShadowBaseBuf;
+    const x0 = Math.max(0, Number.isFinite(minX) ? (Math.floor(minX) - 1) : 0);
+    const x1 = Math.min(cols - 1, Number.isFinite(maxX) ? Math.ceil(maxX) : (cols - 1));
+    const y0 = Math.max(0, Number.isFinite(minY) ? (Math.floor(minY) - 1) : 0);
+    const y1 = Math.min(rows - 1, Number.isFinite(maxY) ? Math.ceil(maxY) : (rows - 1));
+
+    for (let y = y0; y <= y1; y++) {
+      const row0 = map.corners[y];
+      const row1 = map.corners[y + 1];
+      if (!row0 || !row1) continue;
+      for (let x = x0; x <= x1; x++) {
+        const c00 = row0[x], c10 = row0[x + 1], c01 = row1[x], c11 = row1[x + 1];
+        const b00 = !!(c00 && (c00.boundary || c00.mapEdge));
+        const b10 = !!(c10 && (c10.boundary || c10.mapEdge));
+        const b01 = !!(c01 && (c01.boundary || c01.mapEdge));
+        const b11 = !!(c11 && (c11.boundary || c11.mapEdge));
+        for (let sy = 0; sy < 4; sy++) {
+          const fy = sy >= 2;
+          for (let sx = 0; sx < 4; sx++) {
+            const fx = sx >= 2;
+            const idx = (y * 4 + sy) * shdW + (x * 4 + sx);
+            const baseVal = base ? base[idx] : 0;
+            const cornerFlag = fy ? (fx ? b11 : b01) : (fx ? b10 : b00);
+            buf[idx] = cornerFlag ? Math.max(baseVal, 228) : baseVal;
+          }
+        }
+      }
+    }
+    return true;
+  }
+
+  function applyBoundaryToShadowMap(map, minX, maxX, minY, maxY) {
     try {
       if (!map || !map.viewer || !map.viewer.gl || !map.corners || !map.columns || !map.rows) return;
       const cols = map.columns | 0;
@@ -317,6 +739,9 @@
       if (cols <= 0 || rows <= 0) return;
 
       ensureLiveShadowWorkBuf(map);
+      if (Number.isFinite(minX) || Number.isFinite(maxX) || Number.isFinite(minY) || Number.isFinite(maxY)) {
+        refreshBoundaryOnShadowWorkBuf(map, minX, maxX, minY, maxY);
+      }
       uploadShadowWorkBuf(map);
     } catch (err) {
       console.debug("[W3Studio Fixes] Boundary shadow mask skipped:", err);
@@ -1002,7 +1427,10 @@ ${FOG_FS_BLOCK}
 void main() {
   vec4 texel = texture2D(u_texture, v_uv);
   float mask = texel.a * (1.0 - max(texel.g, texel.b));
-  float a = clamp(mask * v_alpha, 0.0, 0.65);
+  // Block O2 (adapted from OpenWar3 shadowOverlay.ts, MIT): soft UV border feather
+  // prevents BLP shadows whose alpha reaches texture edges from clipping into hard rectangles.
+  float edge = min(min(v_uv.x, 1.0 - v_uv.x), min(v_uv.y, 1.0 - v_uv.y));
+  float a = clamp(mask * v_alpha * smoothstep(0.0, 0.04, edge), 0.0, 0.65);
   if (a < 0.01) discard;
   gl_FragColor = vec4(applyW3Fog(vec3(0.02, 0.03, 0.06)), a);
 }
@@ -1394,20 +1822,478 @@ void main() {
     // Darken WC3 boundary (0x80) and mapEdge cells directly on terrain shadowMap
     applyBoundaryToShadowMap(this);
 
+    // Block O1: Build 8x8 terrain frustum culling grid & install GL state shadow mirror
+    if (this.viewer && this.viewer.gl) {
+      installGlPipelineStateTracker(this.viewer.gl);
+    }
+    initTerrainCullerForMap(this);
+
+    // Block O4: Build Gaussian-smoothed camera height field (sigma = 4 cells = 512 world units)
+    initCameraHeightFieldForMap(this);
+
+    // Block O2: Initialize 3D Sky Dome (auto-detected from war3map.j SetSkyModel or user override)
+    try {
+      initSkyDomeForMap(this);
+    } catch (err) {
+      console.debug("[W3Studio Fixes] Sky dome setup skipped:", err);
+    }
+
     // Spawn classic WC3 shoreline foam emitters after terrain & water corners are ready
     try {
-      const w3eFile = this.map && this.map.get("war3map.w3e");
-      const tsChar = w3eFile && w3eFile.bytes().length > 8
-        ? String.fromCharCode(w3eFile.bytes()[8])
-        : ((this.solverParams && this.solverParams.tileset) || "L").toUpperCase();
-      spawnShorelineInstances(this, this.viewer.waterData.getRow(tsChar + "Sha"));
+      refreshShorelineInstances(this);
     } catch (err) {
       console.debug("[W3Studio Fixes] Shoreline setup skipped:", err);
     }
   };
 
+  // =========================================================================
+  // 4b2. Block O2: 3D Sky Dome (adapted from OpenWar3 src/render/sky.ts, MIT)
+  // =========================================================================
+  const W3_SKY_PRESETS = Object.freeze({
+    auto: "auto",
+    none: "",
+    blizzard: "Environment\\Sky\\BlizzardSky\\BlizzardSky.mdx",
+    dalaran: "Environment\\Sky\\DalaranSky\\DalaranSky.mdx",
+    felwood: "Environment\\Sky\\FelwoodSky\\FelwoodSky.mdx",
+    fogged: "Environment\\Sky\\FoggedSky\\FoggedSky.mdx",
+    generic: "Environment\\Sky\\Sky\\SkyLight.mdx",
+    sky: "Environment\\Sky\\Sky\\SkyLight.mdx",
+    lordaeron_fall: "Environment\\Sky\\LordaeronFallSky\\LordaeronFallSky.mdx",
+    lordaeron_summer: "Environment\\Sky\\LordaeronSummerSky\\LordaeronSummerSky.mdx",
+    lordaeron_winter: "Environment\\Sky\\LordaeronWinterSky\\LordaeronWinterSky.mdx",
+    lordaeron_winter_red: "Environment\\Sky\\LordaeronWinterSky\\LordaeronWinterSky.mdx",
+    lordaeron_winter_green: "Environment\\Sky\\LordaeronWinterSkyGreen\\LordaeronWinterSkyGreen.mdx",
+    lordaeron_winter_light_blue: "Environment\\Sky\\LordaeronWinterSkyLightBlue\\LordaeronWinterSkyLightBlue.mdx",
+    lordaeron_winter_pink: "Environment\\Sky\\LordaeronWinterSkyPink\\LordaeronWinterSkyPink.mdx",
+    lordaeron_winter_purple: "Environment\\Sky\\LordaeronWinterSkyPurple\\LordaeronWinterSkyPurple.mdx",
+    lordaeron_winter_yellow: "Environment\\Sky\\LordaeronWinterSkyYellow\\LordaeronWinterSkyYellow.mdx",
+    outland: "Environment\\Sky\\Outland_Sky\\Outland_Sky.mdx"
+  });
+
+  function normalizeSkyModelPath(raw) {
+    if (raw === null || raw === undefined) return "";
+    const trimmed = String(raw).trim();
+    if (!trimmed) return "";
+    const low = trimmed.toLowerCase();
+    if (low === "none" || low === "off" || low === "null" || low === "0") return "";
+    if (Object.prototype.hasOwnProperty.call(W3_SKY_PRESETS, low)) {
+      return W3_SKY_PRESETS[low];
+    }
+    let p = trimmed.replace(/\//g, "\\").replace(/\\+/g, "\\");
+    if (/\.mdl$/i.test(p)) {
+      p = p.slice(0, -4) + ".mdx";
+    } else if (!/\.[a-z0-9]{2,4}$/i.test(p)) {
+      p += ".mdx";
+    }
+    return p;
+  }
+
+  function decodeMapTextBytes(bytes) {
+    if (!bytes || !bytes.length) return "";
+    try {
+      if (typeof TextDecoder === "function") {
+        return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+      }
+    } catch {}
+    let out = "";
+    const step = 8192;
+    for (let i = 0; i < bytes.length; i += step) {
+      out += String.fromCharCode.apply(null, bytes.subarray(i, Math.min(bytes.length, i + step)));
+    }
+    return out;
+  }
+
+  function detectSkyModelFromScriptText(jassText) {
+    if (!jassText || typeof jassText !== "string") return "";
+    const lines = jassText.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i].replace(/\/\/.*$/, "");
+      const m = line.match(/\bSetSkyModel\s*\(\s*"([^"]+)"\s*\)/);
+      if (m && m[1]) {
+        const norm = normalizeSkyModelPath(m[1]);
+        if (norm) return norm;
+      }
+    }
+    return "";
+  }
+
+  function detectSkyModelFromMap(map) {
+    try {
+      const archive = map && map.map;
+      if (!archive || typeof archive.get !== "function") return "";
+      const candidates = ["war3map.j", "scripts\\war3map.j", "scripts/war3map.j"];
+      for (const key of candidates) {
+        const file = archive.get(key);
+        if (!file) continue;
+        const bytes = typeof file.bytes === "function" ? file.bytes() : null;
+        if (bytes && bytes.length > 0) {
+          const detected = detectSkyModelFromScriptText(decodeMapTextBytes(bytes));
+          if (detected) return detected;
+        }
+      }
+    } catch (err) {
+      console.debug("[W3Studio Fixes] war3map.j SetSkyModel scan skipped:", err);
+    }
+    return "";
+  }
+
+  class SkyDome {
+    constructor(viewer, worldScene) {
+      this.viewer = viewer;
+      this.worldScene = worldScene;
+      this.scene = null;
+      this.instance = null;
+      this.modelPath = "";
+      this.disposed = false;
+      this._loadToken = 0;
+
+      if (viewer && typeof viewer.addScene === "function") {
+        const scene = viewer.addScene();
+        if (Array.isArray(viewer.scenes)) {
+          const idx = viewer.scenes.indexOf(scene);
+          if (idx > 0) {
+            viewer.scenes.splice(idx, 1);
+            viewer.scenes.unshift(scene);
+          }
+        }
+        scene.alpha = true;
+        if (worldScene) {
+          scene.camera = worldScene.camera;
+          scene.viewport = worldScene.viewport;
+        }
+        this.scene = scene;
+      }
+    }
+
+    get active() {
+      return !this.disposed && this.instance !== null && this.scene !== null;
+    }
+
+    async setModel(pathOrPreset, loader) {
+      const token = ++this._loadToken;
+      if (this.instance) {
+        try { this.instance.setScene(null); } catch {}
+        this.instance = null;
+      }
+      const norm = normalizeSkyModelPath(pathOrPreset);
+      this.modelPath = norm;
+      if (!norm || this.disposed || !this.scene) return false;
+
+      let model = null;
+      try {
+        if (typeof loader === "function") {
+          model = await loader(norm);
+        } else if (this.viewer && typeof this.viewer.load === "function") {
+          model = await this.viewer.load(norm);
+        }
+      } catch (err) {
+        console.debug("[W3Studio Fixes] Sky model load failed:", norm, err);
+        return false;
+      }
+
+      if (this.disposed || token !== this._loadToken || !model || typeof model.addInstance !== "function") {
+        return false;
+      }
+
+      const inst = model.addInstance();
+      if (Array.isArray(model.sequences) && model.sequences.length > 0 && typeof inst.setSequence === "function") {
+        let standIdx = 0;
+        for (let i = 0; i < model.sequences.length; i++) {
+          const seqName = String((model.sequences[i] && model.sequences[i].name) || "").toLowerCase();
+          if (seqName.startsWith("stand")) {
+            standIdx = i;
+            break;
+          }
+        }
+        inst.setSequence(standIdx);
+      }
+      if (typeof inst.setSequenceLoopMode === "function") {
+        inst.setSequenceLoopMode(2);
+      }
+      if (this.worldScene && this.worldScene.camera && this.worldScene.camera.location && typeof inst.setLocation === "function") {
+        inst.setLocation(this.worldScene.camera.location);
+      }
+      inst.setScene(this.scene);
+      this.instance = inst;
+      return true;
+    }
+
+    follow(camera) {
+      if (this.disposed || !this.instance || !this.scene || !camera) return;
+      this.scene.camera = camera;
+      if (this.worldScene && this.worldScene.viewport) {
+        this.scene.viewport = this.worldScene.viewport;
+      }
+      if (camera.location && typeof this.instance.setLocation === "function") {
+        this.instance.setLocation(camera.location);
+      }
+    }
+
+    renderBehind() {
+      if (this.disposed || !this.instance || !this.scene) return false;
+      if (this.worldScene && this.worldScene.camera) {
+        this.follow(this.worldScene.camera);
+      }
+      const gl = this.viewer && this.viewer.gl;
+      const hadDepthTest = gl && typeof gl.isEnabled === "function" ? !!gl.isEnabled(gl.DEPTH_TEST) : true;
+
+      if (typeof this.scene.renderOpaque === "function") this.scene.renderOpaque();
+      if (typeof this.scene.renderTranslucent === "function") this.scene.renderTranslucent();
+
+      // Critical (OpenWar3 sky.ts): BlizzardSky disables DEPTH_TEST while SkyLight writes depth;
+      // restore DEPTH_TEST and wipe DEPTH_BUFFER_BIT so world terrain & units never get occluded by the dome.
+      if (gl) {
+        if (hadDepthTest) gl.enable(gl.DEPTH_TEST);
+        gl.depthMask(true);
+        gl.clear(gl.DEPTH_BUFFER_BIT);
+      }
+      return true;
+    }
+
+    dispose() {
+      this.disposed = true;
+      this._loadToken++;
+      if (this.instance) {
+        try { this.instance.setScene(null); } catch {}
+        this.instance = null;
+      }
+      if (this.scene && this.viewer && Array.isArray(this.viewer.scenes)) {
+        const idx = this.viewer.scenes.indexOf(this.scene);
+        if (idx >= 0) this.viewer.scenes.splice(idx, 1);
+      }
+      this.scene = null;
+      this.modelPath = "";
+    }
+  }
+
+  function initSkyDomeForMap(map) {
+    if (!map || !map.viewer || !map.worldScene || map._w3sDead) return;
+    if (map._w3sSkyDome) {
+      map._w3sSkyDome.dispose();
+    }
+    const dome = new SkyDome(map.viewer, map.worldScene);
+    map._w3sSkyDome = dome;
+    const detected = detectSkyModelFromMap(map);
+    map._w3sDetectedSkyPath = detected;
+    const override = map.viewer._w3sSkyOverride;
+    const target = (override !== undefined && override !== null && String(override).toLowerCase() !== "auto")
+      ? override
+      : detected;
+    if (target) {
+      dome.setModel(target, (p) => map.load(p));
+    }
+  }
+
+  window.W3StudioSkyPresets = W3_SKY_PRESETS;
+  window.W3StudioSkyDome = SkyDome;
+  window.W3StudioNormalizeSkyModelPath = normalizeSkyModelPath;
+  window.W3StudioDetectSkyModel = detectSkyModelFromScriptText;
+  window.setW3SkyModel = function (pathOrPreset) {
+    const viewer = window.__w3sViewer;
+    const raw = (pathOrPreset === undefined || pathOrPreset === null) ? "auto" : String(pathOrPreset).trim();
+    const isAuto = !raw || raw.toLowerCase() === "auto";
+    if (viewer) {
+      viewer._w3sSkyOverride = isAuto ? null : raw;
+    }
+    const map = viewer && viewer.map;
+    if (map && !map._w3sDead) {
+      if (!map._w3sSkyDome && map.worldScene) {
+        map._w3sSkyDome = new SkyDome(viewer, map.worldScene);
+      }
+      if (map._w3sSkyDome) {
+        const target = isAuto ? (map._w3sDetectedSkyPath || detectSkyModelFromMap(map)) : raw;
+        map._w3sSkyDome.setModel(target, (p) => map.load(p));
+      }
+    }
+    if (typeof window._w3sPulseRender === "function") {
+      window._w3sPulseRender(45);
+    }
+  };
+
+  // =========================================================================
+  // 4b3. Block O2: Authentic Shoreline Foam (adapted from OpenWar3 src/render/shoreline.ts, MIT)
+  // Fixes the legacy !under[2] bug that dropped ~50% of South/West coastlines,
+  // loads all numbered Water.slk variants, randomizes wave cycles, and frustum-culls emitters.
+  // =========================================================================
+  const SHORE_BL = 1;
+  const SHORE_BR = 2;
+  const SHORE_TL = 4;
+  const SHORE_TR = 8;
+
+  const SHORE_QUARTER_TURNS = [
+    [0, 0, 0, 1],
+    [0, 0, Math.SQRT1_2, Math.SQRT1_2],
+    [0, 0, 1, 0],
+    [0, 0, Math.SQRT1_2, -Math.SQRT1_2]
+  ];
+
+  const SHORE_STRAIGHT_TURN = {
+    [SHORE_BR | SHORE_TR]: 0,
+    [SHORE_TL | SHORE_TR]: 1,
+    [SHORE_BL | SHORE_TL]: 2,
+    [SHORE_BL | SHORE_BR]: 3
+  };
+
+  const SHORE_CORNER_TURN = {
+    [SHORE_TL]: 0,
+    [SHORE_BL]: 1,
+    [SHORE_BR]: 2,
+    [SHORE_TR]: 3
+  };
+
+  function computeShorelinePlacements(corners, columns, rows, centerOffset, waterHeightOffset, effectiveLayers, visuals) {
+    const placements = { straight: [], outside: [], inside: [] };
+    if (!corners || corners.length < 2 || columns <= 0 || rows <= 0) return placements;
+    const vis = visuals || { cliffShores: true, rollingShores: true };
+    const allowCliff = vis.cliffShores !== false;
+    const allowRolling = vis.rollingShores !== false;
+    if (!allowCliff && !allowRolling) return placements;
+
+    const offX = (centerOffset && centerOffset[0]) || 0;
+    const offY = (centerOffset && centerOffset[1]) || 0;
+    const wOff = Number.isFinite(waterHeightOffset) ? waterHeightOffset : 0;
+
+    const cornerAt = (cxIdx, cyIdx, corner) => {
+      if (!corner || !corner.water) return null;
+      const effL = (effectiveLayers && effectiveLayers[cyIdx] && effectiveLayers[cyIdx][cxIdx] !== undefined)
+        ? effectiveLayers[cyIdx][cxIdx]
+        : corner.layerHeight;
+      const groundZ = (corner.groundHeight + effL - 2) * 128;
+      const waterZ = (corner.waterHeight + wOff) * 128;
+      return { wet: (waterZ - groundZ) > SHORE_DEPTH, waterZ };
+    };
+
+    for (let y = 0; y < rows; y++) {
+      const row0 = corners[y];
+      const row1 = corners[y + 1];
+      if (!row0 || !row1) continue;
+      for (let x = 0; x < columns; x++) {
+        const cBL = row0[x];
+        const cBR = row0[x + 1];
+        const cTL = row1[x];
+        const cTR = row1[x + 1];
+        if (!cBL || !cBR || !cTL || !cTR) continue;
+        if (!cBL.water && !cBR.water && !cTL.water && !cTR.water) continue;
+
+        const rBL = cornerAt(x, y, cBL);
+        const rBR = cornerAt(x + 1, y, cBR);
+        const rTL = cornerAt(x, y + 1, cTL);
+        const rTR = cornerAt(x + 1, y + 1, cTR);
+
+        let mask = 0;
+        let wetCount = 0;
+        let maxWaterZ = -1e9;
+        if (rBL) { if (rBL.waterZ > maxWaterZ) maxWaterZ = rBL.waterZ; if (rBL.wet) { mask |= SHORE_BL; wetCount++; } }
+        if (rBR) { if (rBR.waterZ > maxWaterZ) maxWaterZ = rBR.waterZ; if (rBR.wet) { mask |= SHORE_BR; wetCount++; } }
+        if (rTL) { if (rTL.waterZ > maxWaterZ) maxWaterZ = rTL.waterZ; if (rTL.wet) { mask |= SHORE_TL; wetCount++; } }
+        if (rTR) { if (rTR.waterZ > maxWaterZ) maxWaterZ = rTR.waterZ; if (rTR.wet) { mask |= SHORE_TR; wetCount++; } }
+
+        if (wetCount === 0 || wetCount === 4) continue;
+
+        const isCliff = !(cBL.layerHeight === cBR.layerHeight && cBL.layerHeight === cTL.layerHeight && cBL.layerHeight === cTR.layerHeight);
+        if (isCliff ? !allowCliff : !allowRolling) continue;
+
+        const cx = offX + (x + 0.5) * 128;
+        const cy = offY + (y + 0.5) * 128;
+        const pz = maxWaterZ + 0.5;
+
+        if (wetCount === 2) {
+          const turn = SHORE_STRAIGHT_TURN[mask];
+          if (turn !== undefined) {
+            placements.straight.push({ x: cx, y: cy, z: pz, turn, tileX: x, tileY: y });
+          }
+        } else if (wetCount === 3) {
+          const dryBit = 15 ^ mask;
+          const turn = SHORE_CORNER_TURN[dryBit];
+          if (turn !== undefined) {
+            placements.outside.push({ x: cx, y: cy, z: pz, turn, tileX: x, tileY: y });
+          }
+        } else if (wetCount === 1) {
+          const turn = SHORE_CORNER_TURN[mask];
+          if (turn !== undefined) {
+            placements.inside.push({ x: cx, y: cy, z: pz, turn, tileX: x, tileY: y });
+          }
+        }
+      }
+    }
+
+    return placements;
+  }
+
+  window.W3StudioComputeShorelinePlacements = computeShorelinePlacements;
+
+  function clearShorelineInstances(map) {
+    if (!map) return;
+    map._w3sShoreGen = (map._w3sShoreGen || 0) + 1;
+    if (map._w3sShoreRebuildTimer) {
+      clearTimeout(map._w3sShoreRebuildTimer);
+      map._w3sShoreRebuildTimer = 0;
+    }
+    if (Array.isArray(map._w3sShoreInstances)) {
+      for (const inst of map._w3sShoreInstances) {
+        try { inst.setScene(null); } catch {}
+      }
+      map._w3sShoreInstances.length = 0;
+    }
+    if (Array.isArray(map._w3sShoreRecords)) {
+      map._w3sShoreRecords.length = 0;
+    }
+  }
+
+  function refreshShorelineInstances(map) {
+    if (!map || map._w3sDead || !map.viewer || !map.viewer.waterData) return;
+    clearShorelineInstances(map);
+    const w3eFile = map.map && map.map.get("war3map.w3e");
+    const tsChar = w3eFile && w3eFile.bytes().length > 8
+      ? String.fromCharCode(w3eFile.bytes()[8])
+      : ((map.solverParams && map.solverParams.tileset) || "L").toUpperCase();
+    spawnShorelineInstances(map, map.viewer.waterData.getRow(tsChar + "Sha"));
+  }
+
+  function scheduleShorelineRebuild(map) {
+    if (!map || map._w3sDead) return;
+    if (map._w3sShoreRebuildTimer) clearTimeout(map._w3sShoreRebuildTimer);
+    map._w3sShoreRebuildTimer = setTimeout(() => {
+      map._w3sShoreRebuildTimer = 0;
+      if (!map._w3sDead) refreshShorelineInstances(map);
+    }, 180);
+  }
+
+  function updateShorelineVisibility(map) {
+    const records = map && map._w3sShoreRecords;
+    if (!records || records.length === 0) return;
+    const culler = map._w3sTerrainCull;
+    const useCull = !!(culler && culler.enabled && !culler.holdRuns && map.worldScene && map.worldScene.camera);
+    if (useCull) {
+      culler.updateIfNeeded(map.worldScene.camera);
+    }
+    const canTest = useCull && culler._hasLastVp;
+    let visibleCount = 0;
+
+    for (let i = 0; i < records.length; i++) {
+      const rec = records[i];
+      const vis = canTest ? culler.overlaps(rec.x - 128, rec.y - 128, rec.x + 128, rec.y + 128) : true;
+      if (vis !== rec.visible) {
+        rec.visible = vis;
+        if (vis) {
+          if (typeof rec.inst.show === "function") rec.inst.show();
+        } else {
+          if (typeof rec.inst.hide === "function") rec.inst.hide();
+        }
+      }
+      if (vis) {
+        visibleCount++;
+        if (rec.seqCount > 1 && rec.inst.sequenceEnded && typeof rec.inst.setSequence === "function") {
+          rec.inst.setSequence(Math.floor(Math.random() * rec.seqCount));
+        }
+      }
+    }
+    map._w3sShoreVisibleCount = visibleCount;
+  }
+
   async function spawnShorelineInstances(map, waterRow) {
     if (!waterRow || !map.corners || map.corners.length < 2 || map._w3sDead) return;
+    const gen = (map._w3sShoreGen || 0);
     const vis = map._w3sVisuals || { cliffShores: true, rollingShores: true };
     if (!vis.cliffShores && !vis.rollingShores) return;
 
@@ -1417,89 +2303,68 @@ void main() {
     const icFile = waterRow.string("shoreICFile");
     if (!shoreDir || !sFile || !ocFile || !icFile) return;
 
-    const CORNERS = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
-    const placements = { straight: [], outside: [], inside: [] };
-    const cols = map.columns, rows = map.rows;
-    const layers = map.effectiveLayers;
-    const offX = map.centerOffset[0], offY = map.centerOffset[1];
-    const wOff = map.waterHeightOffset || 0;
-
-    for (let y = 0; y < rows; y++) {
-      const row0 = map.corners[y], row1 = map.corners[y + 1];
-      if (!row0 || !row1) continue;
-      for (let x = 0; x < cols; x++) {
-        const cs = [row0[x], row0[x + 1], row1[x + 1], row1[x]];
-        if (!cs[0].water && !cs[1].water && !cs[2].water && !cs[3].water) continue;
-        let underCount = 0;
-        const under = [false, false, false, false];
-        let maxWaterZ = -1e9;
-        for (let k = 0; k < 4; k++) {
-          const c = cs[k];
-          if (!c.water) continue;
-          const lx = (k === 1 || k === 2) ? x + 1 : x;
-          const ly = (k >= 2) ? y + 1 : y;
-          const effL = (layers && layers[ly] && layers[ly][lx] !== undefined) ? layers[ly][lx] : c.layerHeight;
-          const groundZ = (c.groundHeight + effL - 2) * 128;
-          const waterZ = (c.waterHeight + wOff) * 128;
-          if (waterZ > maxWaterZ) maxWaterZ = waterZ;
-          if (waterZ - groundZ > SHORE_DEPTH) {
-            under[k] = true;
-            underCount++;
-          }
-        }
-        // Only tiles with +X +Y corner (index 2) deep enough under water get shoreline waves
-        if (underCount === 0 || underCount === 4 || !under[2]) continue;
-        const isCliff = !(cs[0].layerHeight === cs[1].layerHeight && cs[0].layerHeight === cs[2].layerHeight && cs[0].layerHeight === cs[3].layerHeight);
-        if (isCliff ? !vis.cliffShores : !vis.rollingShores) continue;
-
-        const cx = offX + (x + 0.5) * 128;
-        const cy = offY + (y + 0.5) * 128;
-        const level = maxWaterZ + 0.5;
-        if (underCount === 2) {
-          let dx = 0, dy = 0;
-          for (let k = 0; k < 4; k++) if (!under[k]) { dx += CORNERS[k][0]; dy += CORNERS[k][1]; }
-          if (dx === 0 && dy === 0) continue;
-          placements.straight.push([cx, cy, level, Math.atan2(dy, dx) - Math.PI]);
-        } else if (underCount === 3) {
-          let lx = 0, ly = 0;
-          for (let k = 0; k < 4; k++) if (!under[k]) { lx = CORNERS[k][0]; ly = CORNERS[k][1]; break; }
-          placements.outside.push([cx, cy, level, Math.atan2(ly, lx) - Math.atan2(1, -1)]);
-        } else {
-          let wx = 0, wy = 0;
-          for (let k = 0; k < 4; k++) if (under[k]) { wx = CORNERS[k][0]; wy = CORNERS[k][1]; break; }
-          placements.inside.push([cx, cy, level, Math.atan2(wy, wx) - Math.atan2(1, -1)]);
-        }
-      }
-    }
-
+    const placements = computeShorelinePlacements(
+      map.corners,
+      map.columns,
+      map.rows,
+      map.centerOffset,
+      map.waterHeightOffset || 0,
+      map.effectiveLayers,
+      vis
+    );
     const total = placements.straight.length + placements.outside.length + placements.inside.length;
     if (total === 0) return;
 
+    const readVarCount = (col) => {
+      const n = typeof waterRow.number === "function" ? waterRow.number(col) : 1;
+      return Math.max(1, Math.min(8, Math.round(n) || 1));
+    };
+
     const specs = [
-      { key: "straight", path: `${shoreDir}\\${sFile}\\${sFile}0.mdx` },
-      { key: "outside", path: `${shoreDir}\\${ocFile}\\${ocFile}0.mdx` },
-      { key: "inside", path: `${shoreDir}\\${icFile}\\${icFile}0.mdx` }
+      { key: "straight", file: sFile, variants: readVarCount("shoreSVar") },
+      { key: "outside", file: ocFile, variants: readVarCount("shoreOCVar") },
+      { key: "inside", file: icFile, variants: readVarCount("shoreICVar") }
     ];
     map._w3sShoreInstances = map._w3sShoreInstances || [];
-    const maxCap = 750;
+    map._w3sShoreRecords = map._w3sShoreRecords || [];
+
+    const maxCap = 1400;
     const stride = total > maxCap ? Math.ceil(total / maxCap) : 1;
 
-    await Promise.all(specs.map(async ({ key, path }) => {
+    await Promise.all(specs.map(async ({ key, file, variants }) => {
       const list = placements[key];
       if (!list.length) return;
-      const model = await map.load(path);
-      if (!model || map._w3sDead) return;
+      const modelPaths = [];
+      for (let v = 0; v < variants; v++) {
+        modelPaths.push(`${shoreDir}\\${file}\\${file}${v}.mdx`);
+      }
+      const loaded = (await Promise.all(modelPaths.map((p) => map.load(p).catch(() => null)))).filter(Boolean);
+      if (loaded.length === 0 || map._w3sDead || (map._w3sShoreGen || 0) !== gen) return;
+
       for (let i = 0; i < list.length; i += stride) {
-        const [px, py, pz, angle] = list[i];
+        const item = list[i];
+        const variantIdx = ((item.tileX * 73 + item.tileY * 137) & 0x7fffffff) % loaded.length;
+        const model = loaded[variantIdx];
         const inst = model.addInstance();
-        inst.move([px, py, pz]);
-        inst.rotateLocal([0, 0, Math.sin(angle * 0.5), Math.cos(angle * 0.5)]);
-        if (typeof inst.setSequenceLoopMode === "function") inst.setSequenceLoopMode(2);
-        if (model.sequences && model.sequences.length > 0 && typeof inst.setSequence === "function") inst.setSequence(0);
+        inst.move([item.x, item.y, item.z]);
+        inst.rotateLocal(SHORE_QUARTER_TURNS[item.turn] || SHORE_QUARTER_TURNS[0]);
+        const seqCount = Array.isArray(model.sequences) ? model.sequences.length : 0;
+        if (seqCount > 1 && typeof inst.setSequence === "function") {
+          if (typeof inst.setSequenceLoopMode === "function") inst.setSequenceLoopMode(1);
+          inst.setSequence(((item.tileX * 31 + item.tileY * 17) & 0x7fffffff) % seqCount);
+        } else {
+          if (typeof inst.setSequenceLoopMode === "function") inst.setSequenceLoopMode(2);
+          if (seqCount > 0 && typeof inst.setSequence === "function") inst.setSequence(0);
+        }
         inst.setScene(map.worldScene);
         map._w3sShoreInstances.push(inst);
+        map._w3sShoreRecords.push({ inst, x: item.x, y: item.y, seqCount, visible: true });
       }
     }));
+
+    if (!map._w3sDead && (map._w3sShoreGen || 0) === gen) {
+      updateShorelineVisibility(map);
+    }
   }
 
   // 4c. Border cliffs + safe index clamping
@@ -1599,10 +2464,33 @@ void main() {
     }
   };
 
-  // 4e. Render methods with clean WebGL state resets (no CULL_FACE leaks!)
+  // 4e. Render methods with clean WebGL state resets + Block O1 Terrain Frustum Culling
+  proto._w3sDrawCulledCells = function (rebindFn) {
+    const gl = this.viewer.gl;
+    const ext = this.viewer.webgl.extensions.ANGLE_instanced_arrays;
+    const culler = this._w3sTerrainCull;
+    if (!culler || !culler.enabled) {
+      ext.drawElementsInstancedANGLE(gl.TRIANGLES, 6, gl.UNSIGNED_BYTE, 0, this.rows * this.columns);
+      return;
+    }
+    culler.updateIfNeeded(this.worldScene && this.worldScene.camera);
+    const runs = culler.runs();
+    if (!runs || runs.length === 0) {
+      // If camera is completely outside the terrain frustum (visibleCells === 0), skip draw cleanly
+      return;
+    }
+    for (let i = 0; i < runs.length; i += 2) {
+      const count = runs[i + 1];
+      if (count <= 0) continue;
+      rebindFn(runs[i]);
+      ext.drawElementsInstancedANGLE(gl.TRIANGLES, 6, gl.UNSIGNED_BYTE, 0, count);
+    }
+  };
+
   proto.renderGround = function () {
     if (!this.terrainReady || !this.heightMap) return;
     const gl = this.viewer.gl;
+    installGlPipelineStateTracker(gl);
     const webgl = this.viewer.webgl;
     const ext = webgl.extensions.ANGLE_instanced_arrays;
     const shader = this.viewer.groundShader;
@@ -1644,6 +2532,16 @@ void main() {
     ext.vertexAttribDivisorANGLE(a.a_variations, 1);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.faceBuffer);
 
+    const rebindGround = (first) => {
+      const byteOffset = first * 4;
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuffer);
+      gl.vertexAttribPointer(a.a_InstanceID, 1, gl.FLOAT, false, 0, byteOffset);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.textureBuffer);
+      gl.vertexAttribPointer(a.a_textures, 4, gl.UNSIGNED_BYTE, false, 0, byteOffset);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.variationBuffer);
+      gl.vertexAttribPointer(a.a_variations, 4, gl.UNSIGNED_BYTE, false, 0, byteOffset);
+    };
+
     const fallbackTex = ensureFallbackResource(this);
     gl.uniform1f(u.u_baseTileset, 0);
     for (let i = 0, n = Math.min(count, 14); i < n; i++) {
@@ -1652,7 +2550,7 @@ void main() {
       gl.uniform1i(u[`u_tilesets[${i}]`], i);
       webgl.bindTexture(tex, i);
     }
-    ext.drawElementsInstancedANGLE(gl.TRIANGLES, 6, gl.UNSIGNED_BYTE, 0, this.rows * this.columns);
+    this._w3sDrawCulledCells(rebindGround);
 
     if (count > 14) {
       gl.uniform1f(u.u_baseTileset, 14);
@@ -1662,7 +2560,7 @@ void main() {
         gl.uniform1i(u[`u_tilesets[${i}]`], i);
         webgl.bindTexture(tex, i);
       }
-      ext.drawElementsInstancedANGLE(gl.TRIANGLES, 6, gl.UNSIGNED_BYTE, 0, this.rows * this.columns);
+      this._w3sDrawCulledCells(rebindGround);
     }
 
     ext.vertexAttribDivisorANGLE(a.a_textures, 0);
@@ -1813,7 +2711,12 @@ void main() {
     gl.vertexAttribPointer(a.a_isWater, 1, gl.UNSIGNED_BYTE, false, 1, 0);
     ext.vertexAttribDivisorANGLE(a.a_isWater, 1);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.faceBuffer);
-    ext.drawElementsInstancedANGLE(gl.TRIANGLES, 6, gl.UNSIGNED_BYTE, 0, this.rows * this.columns);
+    this._w3sDrawCulledCells((first) => {
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuffer);
+      gl.vertexAttribPointer(a.a_InstanceID, 1, gl.FLOAT, false, 4, first * 4);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.waterBuffer);
+      gl.vertexAttribPointer(a.a_isWater, 1, gl.UNSIGNED_BYTE, false, 1, first);
+    });
     ext.vertexAttribDivisorANGLE(a.a_isWater, 0);
     ext.vertexAttribDivisorANGLE(a.a_InstanceID, 0);
 
@@ -2808,55 +3711,219 @@ void main() {
     };
   }
 
+  // =========================================================================
+  // 4e3. Block O4: Authentic WC3 Animation Selection (adapted from OpenWar3 unitAnims.ts, MIT)
+  // Handles tiered buildings (Scout/Guard/Cannon/Arcane Towers, Town Hall/Keep/Castle),
+  // alternate/alternateex forms (Bear/Crow/Avatar/Planted Ancients/Troll Berserker),
+  // base-tier exclusion of other tiers & swim/carry clips, and weighted rarity rolls.
+  // =========================================================================
+  const ANIM_TIER_PROPS = new Set(["upgrade", "first", "second", "third", "fourth", "fifth", "alternate", "alternateex"]);
+  const ANIM_STATE_PROPS = new Set(["alternate", "alternateex"]);
   const EXTRA_ANIM_MODIFIER_TAGS = new Set([
-    "upgrade", "alternate", "swim", "work", "channel", "gold", "lumber",
+    "upgrade", "alternate", "alternateex", "swim", "work", "channel", "gold", "lumber",
     "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"
   ]);
-  const EXCLUDED_STAND_TAGS = new Set(["portrait", "birth", "death", "decay"]);
+  const EXCLUDED_STAND_TAGS = new Set(["portrait", "birth", "death", "decay", "swim"]);
 
-  function pickRequiredStandSequenceIndex(sequences, requiredProps) {
-    if (!Array.isArray(sequences) || sequences.length === 0 || !Array.isArray(requiredProps) || requiredProps.length === 0) {
-      return -1;
+  function applyWc3AnimProps(seqs, animProps) {
+    if (!Array.isArray(seqs) || seqs.length === 0) return [];
+    const BLANK = "(none)";
+    const rawProps = Array.isArray(animProps) ? animProps : [];
+    const tokens = (n) => String(n || "").toLowerCase().split(/[\s\-_]+/).filter(Boolean);
+    const propsOf = (n) => tokens(n).filter((t) => ANIM_TIER_PROPS.has(t));
+
+    // World models often author "Stand Alternate" while UnitFunc specifies "alternateex"
+    const spellsEx = seqs.some((s) => propsOf(s && s.name).includes("alternateex"));
+    const tierSet = new Set();
+    for (let i = 0; i < rawProps.length; i++) {
+      const p = String(rawProps[i] || "").trim().toLowerCase();
+      if (!ANIM_TIER_PROPS.has(p)) continue;
+      tierSet.add(p === "alternateex" && !spellsEx ? "alternate" : p);
     }
-    const reqSet = new Set(requiredProps);
-    const parsed = sequences.map((seq, index) => {
-      const toks = String(seq && seq.name || "")
-        .toLowerCase()
-        .replace(/[^a-z\s]/g, " ")
-        .split(/\s+/)
-        .filter(Boolean);
-      return { seq, index, toks };
+    const tier = Array.from(tierSet);
+
+    const baseOf = (n) => {
+      const b = tokens(n).filter((t) => !ANIM_TIER_PROPS.has(t));
+      return b.length && b.every((t) => t === "ready" || /^\d+$/.test(t)) ? ["stand", ...b] : b;
+    };
+    const baseKey = (n) => baseOf(n).filter((t) => !/^\d+$/.test(t)).sort().join(" ");
+
+    const wantState = tier.filter((t) => ANIM_STATE_PROPS.has(t));
+    const foreignState = (n) => propsOf(n).some((t) => ANIM_STATE_PROPS.has(t) && !wantState.includes(t));
+    const isMine = (n) => {
+      const p = propsOf(n);
+      if (foreignState(n)) return false;
+      return tier.length > 0 && p.length > 0 && tier.every((t) => p.includes(t));
+    };
+
+    // Base tier (no tier/state props): blank foreign state clips and any propped clip whose
+    // unordered base action already has an untokened clip of its own.
+    if (tier.length === 0) {
+      const ownActions = new Set();
+      for (let i = 0; i < seqs.length; i++) {
+        const nm = seqs[i] && seqs[i].name;
+        if (!propsOf(nm).length) ownActions.add(baseKey(nm));
+      }
+      return seqs.map((s) => {
+        const nm = String((s && s.name) || "");
+        if (!propsOf(nm).length) return { name: nm, mine: false };
+        if (foreignState(nm)) return { name: BLANK, mine: false };
+        return ownActions.has(baseKey(nm)) ? { name: BLANK, mine: false } : { name: nm, mine: false };
+      });
+    }
+
+    const wantTier = tier.filter((t) => !ANIM_STATE_PROPS.has(t));
+    const stateShared = (n) => {
+      if (!wantState.length || !wantTier.length || foreignState(n)) return false;
+      const p = propsOf(n);
+      return wantState.every((t) => p.includes(t)) && p.every((t) => ANIM_STATE_PROPS.has(t));
+    };
+    const rank = (n) => (isMine(n) ? 2 : stateShared(n) ? 1 : propsOf(n).length ? -1 : 0);
+    const ranks = seqs.map((s) => rank(s && s.name));
+    const keys = seqs.map((s) => baseKey(s && s.name));
+
+    const outranked = (idx, r) => {
+      const k = keys[idx];
+      for (let j = 0; j < seqs.length; j++) {
+        if (ranks[j] > r && keys[j] === k) return true;
+      }
+      return false;
+    };
+
+    return seqs.map((s, idx) => {
+      const nm = String((s && s.name) || "");
+      const r = ranks[idx];
+      if (r === 2) return { name: baseOf(nm).join(" "), mine: true };
+      if (r < 0) return { name: BLANK, mine: false };
+      if (outranked(idx, r)) return { name: BLANK, mine: false };
+      return r === 1 ? { name: baseOf(nm).join(" "), mine: true } : { name: nm, mine: false };
     });
+  }
 
-    const isAllowed = (item) => !item.toks.some((t) => EXCLUDED_STAND_TAGS.has(t));
-    const hasAllRequired = (item) => requiredProps.every((p) => item.toks.includes(p));
-    const hasExtraModifiers = (item) => item.toks.some((t) => EXTRA_ANIM_MODIFIER_TAGS.has(t) && !reqSet.has(t));
+  function buildWc3AnimSet(rawSeqs, animProps) {
+    const seqs = applyWc3AnimProps(rawSeqs, animProps);
+    const rawProps = Array.isArray(animProps) ? animProps : [];
+    const inState = rawProps.some((p) => ANIM_STATE_PROPS.has(String(p || "").trim().toLowerCase()));
+    const PLAIN_STAND = /^stand(\s*-?\s*\d+)?\s*$/i;
+    const PLAIN_ATTACK = /^attack(\s*-?\s*\d+)?\s*$/i;
+    const find = (re) => seqs.findIndex((s) => re.test(s.name));
+    const indices = (re) => {
+      const out = [];
+      for (let i = 0; i < seqs.length; i++) if (re.test(seqs[i].name)) out.push(i);
+      return out;
+    };
 
-    // Tier 1: "stand ..." matching all requiredAnimProps with NO unrequested tier/upgrade/form modifier tags
-    let candidates = parsed.filter((x) => x.toks[0] === "stand" && isAllowed(x) && hasAllRequired(x) && !hasExtraModifiers(x));
-    // Tier 2: any "stand ..." matching all requiredAnimProps
-    if (candidates.length === 0) {
-      candidates = parsed.filter((x) => x.toks[0] === "stand" && isAllowed(x) && hasAllRequired(x));
-    }
-    // Tier 3: any non-portrait/birth/death/decay sequence matching all requiredAnimProps
-    if (candidates.length === 0) {
-      candidates = parsed.filter((x) => isAllowed(x) && hasAllRequired(x));
-    }
-    if (candidates.length === 0) return -1;
-
-    candidates.sort((a, b) => (a.seq.rarity || 0) - (b.seq.rarity || 0));
-    let nonRareCount = 0;
-    while (nonRareCount < candidates.length && (candidates[nonRareCount].seq.rarity || 0) === 0) {
-      nonRareCount++;
-    }
-    for (let i = nonRareCount; i < candidates.length; i++) {
-      if (10 * Math.random() > (candidates[i].seq.rarity || 0)) {
-        return candidates[i].index;
+    let standVariants = indices(PLAIN_STAND);
+    if (inState) {
+      const minePlain = standVariants.filter((i) => seqs[i].mine);
+      if (minePlain.length > 0) {
+        standVariants = minePlain;
+      } else {
+        const mineAnyStand = [];
+        for (let i = 0; i < seqs.length; i++) {
+          const nm = seqs[i].name;
+          if (seqs[i].mine && /^stand\b/i.test(nm) && !/\b(swim|portrait|birth|death|decay)\b/i.test(nm)) {
+            mineAnyStand.push(i);
+          }
+        }
+        if (mineAnyStand.length > 0) standVariants = mineAnyStand;
       }
     }
-    const pool = nonRareCount > 0 ? nonRareCount : candidates.length;
-    return candidates[Math.floor(Math.random() * pool)].index;
+    if (standVariants.length === 0) {
+      // Fallback: stand clips without excluded tags (e.g. HumanTower "Stand Ready Attack" or "Attack Stand Ready")
+      for (let i = 0; i < seqs.length; i++) {
+        const nm = seqs[i].name;
+        if (nm === "(none)") continue;
+        if (/\bstand\b/i.test(nm) && !/\b(swim|portrait|birth|death|decay|gold|lumber|work|victory|defend)\b/i.test(nm)) {
+          standVariants.push(i);
+        }
+      }
+    }
+    if (standVariants.length === 0) {
+      for (let i = 0; i < seqs.length; i++) {
+        const nm = seqs[i].name;
+        if (nm !== "(none)" && /\bstand\b/i.test(nm) && !/\b(portrait|birth|death|decay)\b/i.test(nm)) {
+          standVariants.push(i);
+        }
+      }
+    }
+
+    const attackVariants = indices(PLAIN_ATTACK);
+    return {
+      stand: standVariants.length > 0 ? standVariants[0] : -1,
+      standVariants,
+      walk: find(/^walk(\s*-?\s*\d+)?\s*$/i),
+      attack: attackVariants.length > 0 ? attackVariants[0] : find(/^attack\b/i),
+      attackVariants,
+      death: find(/^death\b/i),
+      birth: find(/^birth\b/i),
+      standWork: find(/^stand\s+work(\s*-?\s*\d+)?\s*$/i),
+      standReady: find(/^stand\s+ready(\s*-?\s*\d+)?\s*$/i),
+      filteredNames: seqs.map((s) => s.name)
+    };
   }
+
+  function pickWeightedSequenceIndex(rawSeqs, candidateIndices) {
+    if (!Array.isArray(candidateIndices) || candidateIndices.length === 0) return -1;
+    if (candidateIndices.length === 1) return candidateIndices[0];
+    const items = candidateIndices.map((index) => ({
+      index,
+      rarity: (rawSeqs[index] && rawSeqs[index].rarity) || 0
+    }));
+    items.sort((a, b) => a.rarity - b.rarity);
+    let nonRareCount = 0;
+    while (nonRareCount < items.length && items[nonRareCount].rarity === 0) nonRareCount++;
+    for (let i = nonRareCount; i < items.length; i++) {
+      if (10 * Math.random() > items[i].rarity) {
+        return items[i].index;
+      }
+    }
+    const pool = nonRareCount > 0 ? nonRareCount : items.length;
+    return items[Math.floor(Math.random() * pool)].index;
+  }
+
+  function pickRequiredStandSequenceIndex(sequences, requiredProps) {
+    if (!Array.isArray(sequences) || sequences.length === 0) {
+      return -1;
+    }
+    const props = Array.isArray(requiredProps)
+      ? requiredProps.map((p) => String(p || "").trim().toLowerCase()).filter((p) => p.length > 0 && p !== "_")
+      : [];
+
+    // Separate non-tier pose props (e.g. "work", "gold", "lumber", "defend", "flesh") from tier/state props
+    const poseProps = props.filter((p) => !ANIM_TIER_PROPS.has(p));
+    const filtered = applyWc3AnimProps(sequences, props);
+
+    if (poseProps.length > 0) {
+      const reqSet = new Set(poseProps);
+      const parsed = filtered.map((f, index) => {
+        const toks = f.name === "(none)"
+          ? []
+          : f.name.toLowerCase().replace(/[^a-z\s]/g, " ").split(/\s+/).filter(Boolean);
+        return { index, toks, mine: !!f.mine };
+      });
+      const isAllowed = (item) => item.toks.length > 0 && !item.toks.some((t) => EXCLUDED_STAND_TAGS.has(t));
+      const hasPose = (item) => poseProps.every((p) => item.toks.includes(p));
+      const hasExtra = (item) => item.toks.some((t) => EXTRA_ANIM_MODIFIER_TAGS.has(t) && !reqSet.has(t));
+
+      let cand = parsed.filter((x) => x.toks[0] === "stand" && isAllowed(x) && hasPose(x) && !hasExtra(x));
+      if (cand.length === 0) cand = parsed.filter((x) => x.toks[0] === "stand" && isAllowed(x) && hasPose(x));
+      if (cand.length === 0) cand = parsed.filter((x) => isAllowed(x) && hasPose(x));
+      if (cand.length > 0) {
+        return pickWeightedSequenceIndex(sequences, cand.map((c) => c.index));
+      }
+    }
+
+    const animSet = buildWc3AnimSet(sequences, props);
+    if (animSet.standVariants.length > 0) {
+      return pickWeightedSequenceIndex(sequences, animSet.standVariants);
+    }
+    return animSet.stand;
+  }
+
+  window.W3StudioApplyAnimProps = applyWc3AnimProps;
+  window.W3StudioBuildAnimSet = buildWc3AnimSet;
+  window.W3StudioPickStandSequence = pickRequiredStandSequenceIndex;
 
   function applyUnitAnimProps(map, unitObj) {
     if (!map || !unitObj || !unitObj.dooUnit) return;
@@ -2882,7 +3949,8 @@ void main() {
 
     const prevKey = Array.isArray(unitObj.requiredAnimProps) ? unitObj.requiredAnimProps.join(",") : "";
     const nextKey = nextProps.join(",");
-    if (nextKey !== prevKey) {
+    if (nextKey !== prevKey || !unitObj._w3sAnimPropsInitialized) {
+      unitObj._w3sAnimPropsInitialized = true;
       unitObj.requiredAnimProps = nextProps;
       if (unitObj.instance && typeof unitObj.instance.setSequence === "function") {
         try { unitObj.instance.setSequence(-1); } catch {}
@@ -2897,12 +3965,11 @@ void main() {
           this.state === 0 &&
           this.instance &&
           (this.instance.sequenceEnded || this.instance.sequence === -1) &&
-          Array.isArray(this.requiredAnimProps) &&
-          this.requiredAnimProps.length > 0 &&
           this.instance.model &&
-          Array.isArray(this.instance.model.sequences)
+          Array.isArray(this.instance.model.sequences) &&
+          this.instance.model.sequences.length > 0
         ) {
-          const seqIdx = pickRequiredStandSequenceIndex(this.instance.model.sequences, this.requiredAnimProps);
+          const seqIdx = pickRequiredStandSequenceIndex(this.instance.model.sequences, this.requiredAnimProps || []);
           if (seqIdx >= 0) {
             this.instance.setSequence(seqIdx);
             return;
@@ -3265,29 +4332,214 @@ void main() {
     }
   };
 
+  // =========================================================================
+  // 4e4. Block O4: 3D Model Collision-Shape Picking (adapted from OpenWar3 modelCollision.ts, MIT)
+  // Casts click rays against each MDX model's real COLLISIONSHAPE nodes (spheres, oriented boxes,
+  // cylinders/capsules) transformed by skeletal node worldMatrix, falling back to selection-scale
+  // spheres for structures/doodads whose MDX omits collision shapes.
+  // =========================================================================
+  const CLID_SHAPE_BOX = 0;
+  const CLID_SHAPE_SPHERE = 2;
+  const CLID_SHAPE_CYLINDER = 3;
+  const _CLID_P0 = [0, 0, 0];
+  const _CLID_P1 = [0, 0, 0];
+
+  function clidXform(m, x, y, z, out) {
+    out[0] = m[0] * x + m[4] * y + m[8] * z + m[12];
+    out[1] = m[1] * x + m[5] * y + m[9] * z + m[13];
+    out[2] = m[2] * x + m[6] * y + m[10] * z + m[14];
+    return out;
+  }
+
+  function clidAxisLen(m, col) {
+    const o = col * 4;
+    return Math.hypot(m[o], m[o + 1], m[o + 2]);
+  }
+
+  function modelPickVolumes(inst, out) {
+    if (!inst || !inst.model) return 0;
+    const shapes = inst.model.collisionShapes;
+    const nodes = inst.nodes;
+    if (!shapes || !shapes.length || !nodes) return 0;
+    let count = 0;
+    for (let i = 0; i < shapes.length; i++) {
+      const s = shapes[i];
+      if (!s || !s.vertices || !s.vertices.length) continue;
+      const node = nodes[s.index];
+      const m = (node && node.worldMatrix) || inst.worldMatrix;
+      if (!m || m.length < 16) continue;
+      const v0 = s.vertices[0];
+      if (!v0) continue;
+
+      if (s.type === CLID_SHAPE_SPHERE) {
+        clidXform(m, v0[0], v0[1], v0[2], _CLID_P0);
+        const r = (s.boundsRadius || 0) * Math.max(clidAxisLen(m, 0), clidAxisLen(m, 1), clidAxisLen(m, 2));
+        if (r > 1e-4) {
+          out.push({ kind: "sphere", x: _CLID_P0[0], y: _CLID_P0[1], z: _CLID_P0[2], r });
+          count++;
+        }
+      } else if (s.type === CLID_SHAPE_BOX && s.vertices.length >= 2) {
+        const v1 = s.vertices[1];
+        if (!v1) continue;
+        clidXform(m, (v0[0] + v1[0]) * 0.5, (v0[1] + v1[1]) * 0.5, (v0[2] + v1[2]) * 0.5, _CLID_P0);
+        const lx = clidAxisLen(m, 0), ly = clidAxisLen(m, 1), lz = clidAxisLen(m, 2);
+        if (lx < 1e-6 || ly < 1e-6 || lz < 1e-6) continue;
+        const hx = Math.abs(v1[0] - v0[0]) * 0.5 * lx;
+        const hy = Math.abs(v1[1] - v0[1]) * 0.5 * ly;
+        const hz = Math.abs(v1[2] - v0[2]) * 0.5 * lz;
+        if (hx <= 1e-4 && hy <= 1e-4 && hz <= 1e-4) continue;
+        out.push({
+          kind: "box",
+          x: _CLID_P0[0], y: _CLID_P0[1], z: _CLID_P0[2],
+          ax: [m[0] / lx, m[1] / lx, m[2] / lx],
+          ay: [m[4] / ly, m[5] / ly, m[6] / ly],
+          az: [m[8] / lz, m[9] / lz, m[10] / lz],
+          hx, hy, hz
+        });
+        count++;
+      } else if (s.type === CLID_SHAPE_CYLINDER && s.vertices.length >= 2) {
+        const v1 = s.vertices[1];
+        if (!v1) continue;
+        clidXform(m, v0[0], v0[1], v0[2], _CLID_P0);
+        clidXform(m, v1[0], v1[1], v1[2], _CLID_P1);
+        const r = (s.boundsRadius || 0) * Math.max(clidAxisLen(m, 0), clidAxisLen(m, 1), clidAxisLen(m, 2));
+        if (r > 1e-4) {
+          out.push({
+            kind: "capsule",
+            x0: _CLID_P0[0], y0: _CLID_P0[1], z0: _CLID_P0[2],
+            x1: _CLID_P1[0], y1: _CLID_P1[1], z1: _CLID_P1[2],
+            r
+          });
+          count++;
+        }
+      }
+    }
+    return count;
+  }
+
+  function rayHitSphere(mx, my, mz, dx, dy, dz, r) {
+    const a = dx * dx + dy * dy + dz * dz;
+    if (a < 1e-12) return -1;
+    const b = 2 * (mx * dx + my * dy + mz * dz);
+    const c = mx * mx + my * my + mz * mz - r * r;
+    const disc = b * b - 4 * a * c;
+    if (disc < 0) return -1;
+    const sq = Math.sqrt(disc);
+    const t0 = (-b - sq) / (2 * a);
+    if (t0 >= 0 && t0 <= 1) return t0;
+    const t1 = (-b + sq) / (2 * a);
+    return t1 >= 0 ? 0 : -1;
+  }
+
+  function rayHitBox(v, ox, oy, oz, dx, dy, dz, pad) {
+    const rx = ox - v.x, ry = oy - v.y, rz = oz - v.z;
+    const h0 = v.hx + pad, h1 = v.hy + pad, h2 = v.hz + pad;
+    const axes = [v.ax, v.ay, v.az];
+    const hs = [h0, h1, h2];
+    let tMin = -Infinity;
+    let tMax = Infinity;
+    for (let i = 0; i < 3; i++) {
+      const ax = axes[i];
+      const o = rx * ax[0] + ry * ax[1] + rz * ax[2];
+      const d = dx * ax[0] + dy * ax[1] + dz * ax[2];
+      if (Math.abs(d) < 1e-9) {
+        if (o < -hs[i] || o > hs[i]) return -1;
+        continue;
+      }
+      let t0 = (-hs[i] - o) / d;
+      let t1 = (hs[i] - o) / d;
+      if (t0 > t1) { const tmp = t0; t0 = t1; t1 = tmp; }
+      if (t0 > tMin) tMin = t0;
+      if (t1 < tMax) tMax = t1;
+      if (tMin > tMax) return -1;
+    }
+    if (tMax < 0 || tMin > 1) return -1;
+    return tMin >= 0 ? tMin : 0;
+  }
+
+  function rayHitCapsule(v, ox, oy, oz, dx, dy, dz, pad) {
+    const r = v.r + pad;
+    const ax = v.x1 - v.x0, ay = v.y1 - v.y0, az = v.z1 - v.z0;
+    const aa = ax * ax + ay * ay + az * az;
+    const capA = rayHitSphere(ox - v.x0, oy - v.y0, oz - v.z0, dx, dy, dz, r);
+    const capB = rayHitSphere(ox - v.x1, oy - v.y1, oz - v.z1, dx, dy, dz, r);
+    let best = capA >= 0 && capB >= 0 ? Math.min(capA, capB) : Math.max(capA, capB);
+    if (aa < 1e-9) return best;
+    const mx = ox - v.x0, my = oy - v.y0, mz = oz - v.z0;
+    const md = mx * ax + my * ay + mz * az;
+    const dd = dx * ax + dy * ay + dz * az;
+    const A = (dx * dx + dy * dy + dz * dz) - (dd * dd) / aa;
+    const B = 2 * ((mx * dx + my * dy + mz * dz) - (md * dd) / aa);
+    const C = (mx * mx + my * my + mz * mz) - (md * md) / aa - r * r;
+    if (Math.abs(A) > 1e-12) {
+      const disc = B * B - 4 * A * C;
+      if (disc >= 0) {
+        const sq = Math.sqrt(disc);
+        const roots = [(-B - sq) / (2 * A), (-B + sq) / (2 * A)];
+        for (let k = 0; k < 2; k++) {
+          const t = roots[k];
+          if (t < 0 || t > 1) continue;
+          const s = (md + t * dd) / aa;
+          if (s < 0 || s > 1) continue;
+          if (best < 0 || t < best) best = t;
+          break;
+        }
+      }
+    } else if (C <= 0 && best < 0) {
+      best = 0;
+    }
+    return best;
+  }
+
+  function rayPickVolume(v, ox, oy, oz, dx, dy, dz, pad) {
+    if (v.kind === "sphere") return rayHitSphere(ox - v.x, oy - v.y, oz - v.z, dx, dy, dz, v.r + pad);
+    if (v.kind === "box") return rayHitBox(v, ox, oy, oz, dx, dy, dz, pad);
+    return rayHitCapsule(v, ox, oy, oz, dx, dy, dz, pad);
+  }
+
+  window.W3StudioModelPickVolumes = modelPickVolumes;
+  window.W3StudioRayPickVolume = rayPickVolume;
+
   proto.pickEntityAtRay = function (rayStart, rayEnd, filterKind) {
-    const a = rayStart[0], r = rayStart[1], i = rayStart[2];
-    const s = rayEnd[0] - a, o = rayEnd[1] - r, l = rayEnd[2] - i;
-    const u = s * s + o * o + l * l;
-    if (u < 1e-6) return null;
-    let best = null, bestT = Infinity;
-    const testSphere = (cx, cy, cz, rad, payload) => {
-      const m = cx - a, p = cy - r, b = cz - i;
-      const g = Math.max(0, Math.min(1, (m * s + p * o + b * l) / u));
-      const dx = a + s * g - cx, dy = r + o * g - cy, dz = i + l * g - cz;
-      if (dx * dx + dy * dy + dz * dz <= rad * rad && g < bestT) {
-        bestT = g;
-        best = payload;
+    const ox = rayStart[0], oy = rayStart[1], oz = rayStart[2];
+    const dx = rayEnd[0] - ox, dy = rayEnd[1] - oy, dz = rayEnd[2] - oz;
+    const lenSq = dx * dx + dy * dy + dz * dz;
+    if (lenSq < 1e-6) return null;
+
+    let best = null;
+    let bestT = Infinity;
+    const scratchVols = [];
+    const PAD = 10;
+
+    const testEntity = (inst, fallbackCx, fallbackCy, fallbackCz, fallbackRad, payload) => {
+      scratchVols.length = 0;
+      const nVols = inst ? modelPickVolumes(inst, scratchVols) : 0;
+      if (nVols > 0) {
+        for (let i = 0; i < nVols; i++) {
+          const t = rayPickVolume(scratchVols[i], ox, oy, oz, dx, dy, dz, PAD);
+          if (t >= 0 && t < bestT) {
+            bestT = t;
+            best = payload;
+          }
+        }
+      } else {
+        const t = rayHitSphere(ox - fallbackCx, oy - fallbackCy, oz - fallbackCz, dx, dy, dz, fallbackRad);
+        if (t >= 0 && t < bestT) {
+          bestT = t;
+          best = payload;
+        }
       }
     };
-    if (!filterKind || filterKind === "unit") {
-      for (const e of this.units) {
+
+    if ((!filterKind || filterKind === "unit") && Array.isArray(this.units)) {
+      for (let i = 0; i < this.units.length; i++) {
+        const e = this.units[i];
         if (!e || !e.dooUnit) continue;
         const t = e.dooUnit;
         const selScale = resolveEntitySelectionScale(this, "unit", t.id, e);
         const effScale = (t.scale[0] || 1) * Math.max(e.baseModelScale || 1, selScale * 0.85);
         const rad = Math.max(42, 72 * effScale);
-        testSphere(t.location[0], t.location[1], t.location[2] + (e.moveHeight || 0) + 0.65 * rad, rad, {
+        testEntity(e.instance, t.location[0], t.location[1], t.location[2] + (e.moveHeight || 0) + 0.65 * rad, rad, {
           kind: "unit",
           creationNumber: e.creationNumber,
           id: t.id,
@@ -3301,14 +4553,16 @@ void main() {
         });
       }
     }
-    if (!filterKind || filterKind === "doodad") {
-      for (const e of this.doodads) {
+
+    if ((!filterKind || filterKind === "doodad") && Array.isArray(this.doodads)) {
+      for (let i = 0; i < this.doodads.length; i++) {
+        const e = this.doodads[i];
         if (!e || !e.dooDoodad) continue;
         const t = e.dooDoodad;
         const selScale = resolveEntitySelectionScale(this, "doodad", t.id, e);
         const effScale = (t.scale[0] || 1) * Math.max(1, selScale * 0.85);
         const rad = Math.max(38, 70 * effScale);
-        testSphere(t.location[0], t.location[1], t.location[2] + 0.7 * rad, rad, {
+        testEntity(e.instance, t.location[0], t.location[1], t.location[2] + 0.7 * rad, rad, {
           kind: "doodad",
           creationNumber: e.creationNumber,
           id: t.id,
@@ -3323,11 +4577,607 @@ void main() {
         });
       }
     }
+
     return best;
   };
 
+  // =========================================================================
+  // 4e5. Block O3: Walkable Destructibles (adapted from OpenWar3 walkableHeight.ts, MIT)
+  // Bridges, ramps, Dalaran thrones, and invisible platforms (DestructableData.slk walkable=1)
+  // provide triangle-exact vertical deck height so units, selection rings, drag-and-drop,
+  // placement ghosts, and 3D click rays land on top of bridge planks instead of the riverbed.
+  // =========================================================================
+  const WALKABLE_BUCKET = 128;
+  const WALKABLE_CLIFF_LEVEL = 128;
+  const WALKABLE_LANDING_STEP = 32;
+  const WALKABLE_LANDING_REACH = 40;
+
+  function parseMdxWalkableGeosets(input) {
+    if (!input) return [];
+    const bytes = input instanceof Uint8Array
+      ? input
+      : (input instanceof ArrayBuffer
+        ? new Uint8Array(input)
+        : (input.buffer ? new Uint8Array(input.buffer, input.byteOffset || 0, input.byteLength || input.length || 0) : null));
+    if (!bytes || bytes.length < 12) return [];
+    const tagAt = (off) => String.fromCharCode(bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]);
+    if (tagAt(0) !== "MDLX") return [];
+
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    let version = 800;
+    const geosets = [];
+    let p = 4;
+
+    while (p + 8 <= bytes.length) {
+      const tag = tagAt(p);
+      const chunkSize = dv.getUint32(p + 4, true);
+      p += 8;
+      const chunkEnd = Math.min(bytes.length, p + chunkSize);
+
+      if (tag === "VERS" && p + 4 <= chunkEnd) {
+        version = dv.getUint32(p, true);
+      } else if (tag === "GEOS") {
+        let gp = p;
+        while (gp + 8 <= chunkEnd) {
+          const geoSize = dv.getUint32(gp, true);
+          if (geoSize < 8) break;
+          const geoEnd = Math.min(chunkEnd, gp + geoSize);
+          let cur = gp + 4;
+
+          let vertices = null;
+          let faces = null;
+          let lod = -1;
+
+          // VRTX
+          if (cur + 8 <= geoEnd && tagAt(cur) === "VRTX") {
+            const vCount = dv.getUint32(cur + 4, true);
+            cur += 8;
+            const vBytes = vCount * 12;
+            if (cur + vBytes <= geoEnd) {
+              const arr = new Float32Array(vCount * 3);
+              for (let i = 0; i < vCount * 3; i++) {
+                arr[i] = dv.getFloat32(cur + i * 4, true);
+              }
+              vertices = arr;
+            }
+            cur += vBytes;
+          }
+          // NRMS
+          if (cur + 8 <= geoEnd && tagAt(cur) === "NRMS") {
+            const nCount = dv.getUint32(cur + 4, true);
+            cur += 8 + nCount * 12;
+          }
+          // PTYP
+          if (cur + 8 <= geoEnd && tagAt(cur) === "PTYP") {
+            const ptCount = dv.getUint32(cur + 4, true);
+            cur += 8 + ptCount * 4;
+          }
+          // PCNT
+          if (cur + 8 <= geoEnd && tagAt(cur) === "PCNT") {
+            const pcCount = dv.getUint32(cur + 4, true);
+            cur += 8 + pcCount * 4;
+          }
+          // PVTX
+          if (cur + 8 <= geoEnd && tagAt(cur) === "PVTX") {
+            const fCount = dv.getUint32(cur + 4, true);
+            cur += 8;
+            const fBytes = fCount * 2;
+            if (cur + fBytes <= geoEnd) {
+              const arr = new Uint16Array(fCount);
+              for (let i = 0; i < fCount; i++) {
+                arr[i] = dv.getUint16(cur + i * 2, true);
+              }
+              faces = arr;
+            }
+            cur += fBytes;
+          }
+          // GNDX
+          if (cur + 8 <= geoEnd && tagAt(cur) === "GNDX") {
+            const gCount = dv.getUint32(cur + 4, true);
+            cur += 8 + gCount;
+          }
+          // MTGC
+          if (cur + 8 <= geoEnd && tagAt(cur) === "MTGC") {
+            const mgCount = dv.getUint32(cur + 4, true);
+            cur += 8 + mgCount * 4;
+          }
+          // MATS
+          if (cur + 8 <= geoEnd && tagAt(cur) === "MATS") {
+            const miCount = dv.getUint32(cur + 4, true);
+            cur += 8 + miCount * 4;
+          }
+          // materialId, selectionGroup, selectionFlags
+          cur += 12;
+          if (version > 800 && cur + 4 <= geoEnd) {
+            lod = dv.getInt32(cur, true);
+          }
+
+          if (vertices && faces && vertices.length >= 9 && faces.length >= 3 && (lod === 0 || lod === -1)) {
+            geosets.push({ vertices, faces });
+          }
+
+          gp = geoEnd;
+        }
+      }
+
+      p = chunkEnd;
+    }
+
+    return geosets;
+  }
+
+  class WalkableSurface {
+    constructor(geosets, at) {
+      const angle = Number.isFinite(at.angle) ? at.angle : 0;
+      const cos = Math.cos(angle);
+      const sin = Math.sin(angle);
+      const sc = at.scale || [1, 1, 1];
+      const sx = Number.isFinite(sc[0]) ? sc[0] : 1;
+      const sy = Number.isFinite(sc[1]) ? sc[1] : sx;
+      const sz = Number.isFinite(sc[2]) ? sc[2] : sx;
+      const ox = Number.isFinite(at.x) ? at.x : 0;
+      const oy = Number.isFinite(at.y) ? at.y : 0;
+      const oz = Number.isFinite(at.z) ? at.z : 0;
+
+      const pts = [];
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+
+      if (Array.isArray(geosets)) {
+        for (let gIdx = 0; gIdx < geosets.length; gIdx++) {
+          const g = geosets[gIdx];
+          if (!g || !g.vertices || !g.faces) continue;
+          const v = g.vertices;
+          const f = g.faces;
+          const vLen = v.length;
+          for (let i = 0; i + 2 < f.length; i += 3) {
+            const o0 = f[i] * 3;
+            const o1 = f[i + 1] * 3;
+            const o2 = f[i + 2] * 3;
+            if (o0 + 2 >= vLen || o1 + 2 >= vLen || o2 + 2 >= vLen) continue;
+
+            const m0x = v[o0] * sx, m0y = v[o0 + 1] * sy, m0z = v[o0 + 2] * sz;
+            const m1x = v[o1] * sx, m1y = v[o1 + 1] * sy, m1z = v[o1 + 2] * sz;
+            const m2x = v[o2] * sx, m2y = v[o2 + 1] * sy, m2z = v[o2 + 2] * sz;
+
+            const w0x = ox + m0x * cos - m0y * sin;
+            const w0y = oy + m0x * sin + m0y * cos;
+            const w0z = oz + m0z;
+            const w1x = ox + m1x * cos - m1y * sin;
+            const w1y = oy + m1x * sin + m1y * cos;
+            const w1z = oz + m1z;
+            const w2x = ox + m2x * cos - m2y * sin;
+            const w2y = oy + m2x * sin + m2y * cos;
+            const w2z = oz + m2z;
+
+            // Skip vertical / edge-on triangles whose XY projection area is zero
+            const d = (w1y - w2y) * (w0x - w2x) + (w2x - w1x) * (w0y - w2y);
+            if (d > -1e-6 && d < 1e-6) continue;
+
+            pts.push(w0x, w0y, w0z, w1x, w1y, w1z, w2x, w2y, w2z);
+            if (w0x < minX) minX = w0x; if (w0x > maxX) maxX = w0x;
+            if (w1x < minX) minX = w1x; if (w1x > maxX) maxX = w1x;
+            if (w2x < minX) minX = w2x; if (w2x > maxX) maxX = w2x;
+            if (w0y < minY) minY = w0y; if (w0y > maxY) maxY = w0y;
+            if (w1y < minY) minY = w1y; if (w1y > maxY) maxY = w1y;
+            if (w2y < minY) minY = w2y; if (w2y > maxY) maxY = w2y;
+          }
+        }
+      }
+
+      this.tri = new Float64Array(pts);
+      this.triangleCount = pts.length / 9;
+      this.minX = minX;
+      this.minY = minY;
+      this.maxX = maxX;
+      this.maxY = maxY;
+      this._level = undefined;
+
+      if (!Number.isFinite(minX) || this.triangleCount === 0) {
+        this.cols = 0;
+        this.rows = 0;
+        this.buckets = [];
+        return;
+      }
+
+      this.cols = Math.max(1, Math.ceil((maxX - minX) / WALKABLE_BUCKET));
+      this.rows = Math.max(1, Math.ceil((maxY - minY) / WALKABLE_BUCKET));
+      this.buckets = Array.from({ length: this.cols * this.rows }, () => []);
+
+      for (let t = 0; t < this.tri.length; t += 9) {
+        const tminX = Math.min(this.tri[t], this.tri[t + 3], this.tri[t + 6]);
+        const tmaxX = Math.max(this.tri[t], this.tri[t + 3], this.tri[t + 6]);
+        const tminY = Math.min(this.tri[t + 1], this.tri[t + 4], this.tri[t + 7]);
+        const tmaxY = Math.max(this.tri[t + 1], this.tri[t + 4], this.tri[t + 7]);
+        const c0 = this._col(tminX), c1 = this._col(tmaxX);
+        const r0 = this._row(tminY), r1 = this._row(tmaxY);
+        for (let r = r0; r <= r1; r++) {
+          const rowOff = r * this.cols;
+          for (let c = c0; c <= c1; c++) {
+            this.buckets[rowOff + c].push(t);
+          }
+        }
+      }
+    }
+
+    _col(x) {
+      const c = Math.floor((x - this.minX) / WALKABLE_BUCKET);
+      return c < 0 ? 0 : (c >= this.cols ? this.cols - 1 : c);
+    }
+
+    _row(y) {
+      const r = Math.floor((y - this.minY) / WALKABLE_BUCKET);
+      return r < 0 ? 0 : (r >= this.rows ? this.rows - 1 : r);
+    }
+
+    heightAt(x, y) {
+      if (this.triangleCount === 0 || x < this.minX || x > this.maxX || y < this.minY || y > this.maxY) {
+        return -Infinity;
+      }
+      const bucket = this.buckets[this._row(y) * this.cols + this._col(x)];
+      if (!bucket || bucket.length === 0) return -Infinity;
+      const tri = this.tri;
+      let best = -Infinity;
+
+      for (let i = 0; i < bucket.length; i++) {
+        const t = bucket[i];
+        const ax = tri[t], ay = tri[t + 1], az = tri[t + 2];
+        const bx = tri[t + 3], by = tri[t + 4], bz = tri[t + 5];
+        const cx = tri[t + 6], cy = tri[t + 7], cz = tri[t + 8];
+        const d = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy);
+        if (d > -1e-6 && d < 1e-6) continue;
+        const l1 = ((by - cy) * (x - cx) + (cx - bx) * (y - cy)) / d;
+        if (l1 < -1e-6 || l1 > 1 + 1e-6) continue;
+        const l2 = ((cy - ay) * (x - cx) + (ax - cx) * (y - cy)) / d;
+        if (l2 < -1e-6 || l2 > 1 + 1e-6) continue;
+        const l3 = 1 - l1 - l2;
+        if (l3 < -1e-6 || l3 > 1 + 1e-6) continue;
+        const z = l1 * az + l2 * bz + l3 * cz;
+        if (z > best) best = z;
+      }
+      return best;
+    }
+
+    levelOn(ground, cliff) {
+      if (this._level !== undefined) return this._level;
+      let best = -Infinity;
+      for (let y = this.minY; y <= this.maxY; y += WALKABLE_LANDING_STEP) {
+        for (let x = this.minX; x <= this.maxX; x += WALKABLE_LANDING_STEP) {
+          const z = this.heightAt(x, y);
+          if (z === -Infinity) continue;
+          if (Math.abs(z - ground(x, y)) <= WALKABLE_LANDING_REACH) {
+            const c = cliff(x, y);
+            if (c > best) best = c;
+          }
+        }
+      }
+      if (best === -Infinity) {
+        const cx = (this.minX + this.maxX) * 0.5;
+        const cy = (this.minY + this.maxY) * 0.5;
+        const z = this.heightAt(cx, cy);
+        const up = z === -Infinity ? 0 : Math.max(0, Math.round((z - ground(cx, cy)) / WALKABLE_CLIFF_LEVEL));
+        best = Math.round(cliff(cx, cy) / WALKABLE_CLIFF_LEVEL) * WALKABLE_CLIFF_LEVEL + up * WALKABLE_CLIFF_LEVEL;
+      }
+      this._level = best;
+      return best;
+    }
+  }
+
+  class WalkableSurfaces {
+    constructor() {
+      this._byId = new Map();
+      this._list = [];
+      this.minX = Infinity;
+      this.minY = Infinity;
+      this.maxX = -Infinity;
+      this.maxY = -Infinity;
+      this.totalTriangles = 0;
+    }
+
+    get count() {
+      return this._list.length;
+    }
+
+    has(destId) {
+      return this._byId.has(destId);
+    }
+
+    get(destId) {
+      return this._byId.get(destId) || null;
+    }
+
+    _rebuildIndex() {
+      this._list = Array.from(this._byId.values());
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      let tris = 0;
+      for (let i = 0; i < this._list.length; i++) {
+        const s = this._list[i];
+        if (s.minX < minX) minX = s.minX;
+        if (s.minY < minY) minY = s.minY;
+        if (s.maxX > maxX) maxX = s.maxX;
+        if (s.maxY > maxY) maxY = s.maxY;
+        tris += s.triangleCount;
+      }
+      this.minX = minX;
+      this.minY = minY;
+      this.maxX = maxX;
+      this.maxY = maxY;
+      this.totalTriangles = tris;
+    }
+
+    add(destId, geosets, at) {
+      if (this._byId.has(destId)) return this._byId.get(destId);
+      return this.set(destId, geosets, at);
+    }
+
+    set(destId, geosets, at) {
+      const surface = new WalkableSurface(geosets, at);
+      if (surface.triangleCount > 0 && Number.isFinite(surface.minX)) {
+        this._byId.set(destId, surface);
+        this._rebuildIndex();
+        return surface;
+      }
+      if (this._byId.delete(destId)) {
+        this._rebuildIndex();
+      }
+      return null;
+    }
+
+    remove(destId) {
+      const prev = this._byId.get(destId) || null;
+      if (prev) {
+        this._byId.delete(destId);
+        this._rebuildIndex();
+      }
+      return prev;
+    }
+
+    clear() {
+      this._byId.clear();
+      this._list.length = 0;
+      this.minX = Infinity;
+      this.minY = Infinity;
+      this.maxX = -Infinity;
+      this.maxY = -Infinity;
+      this.totalTriangles = 0;
+    }
+
+    heightAt(x, y) {
+      const list = this._list;
+      if (list.length === 0 || x < this.minX || x > this.maxX || y < this.minY || y > this.maxY) {
+        return -Infinity;
+      }
+      let best = -Infinity;
+      for (let i = 0; i < list.length; i++) {
+        const z = list[i].heightAt(x, y);
+        if (z > best) best = z;
+      }
+      return best;
+    }
+
+    levelAt(x, y, ground, cliff) {
+      let level = cliff(x, y);
+      const list = this._list;
+      if (list.length === 0 || x < this.minX || x > this.maxX || y < this.minY || y > this.maxY) {
+        return level;
+      }
+      let floor;
+      for (let i = 0; i < list.length; i++) {
+        const s = list[i];
+        const z = s.heightAt(x, y);
+        if (z === -Infinity) continue;
+        if (floor === undefined) floor = ground(x, y);
+        if (z <= floor) continue;
+        const on = s.levelOn(ground, cliff);
+        if (on > level) level = on;
+      }
+      return level;
+    }
+
+    getStats() {
+      return {
+        count: this._list.length,
+        triangles: this.totalTriangles
+      };
+    }
+  }
+
+  window.W3StudioParseMdxWalkableGeosets = parseMdxWalkableGeosets;
+  window.W3StudioWalkableSurfaces = WalkableSurfaces;
+
+  function ensureWalkableSurfaces(map) {
+    if (!map._w3sWalkableSurfaces) {
+      map._w3sWalkableSurfaces = new WalkableSurfaces();
+    }
+    if (!map._w3sWalkableMeshCache) {
+      map._w3sWalkableMeshCache = new Map();
+    }
+    return map._w3sWalkableSurfaces;
+  }
+
+  function resolveDoodadWalkableModelPath(map, doodadObj) {
+    if (!map || !doodadObj || !doodadObj.dooDoodad) return "";
+    const doo = doodadObj.dooDoodad;
+    const overrides = (map.viewer && map.viewer._w3sObjectOverrides) || window._w3sObjectOverrides || null;
+    const ov = findClientObjectOverride(overrides, doo.id);
+    const row = doodadObj.row || (map.doodadsData && getRowCaseInsensitive(map.doodadsData, doo.id));
+    let rawFile = (ov && (ov.ModelPath || ov.modelPath)) || (row && readSlkStr(row, "file")) || "";
+    rawFile = normalizeAssetPath(rawFile);
+    if (!rawFile) return "";
+    if (/\.mdl$/i.test(rawFile)) rawFile = rawFile.slice(0, -4);
+    if (/\.mdx$/i.test(rawFile)) rawFile = rawFile.slice(0, -4);
+
+    const numVar = (ov && typeof (ov.NumVar ?? ov.numVar) === "number")
+      ? (ov.NumVar ?? ov.numVar)
+      : (row ? (readSlkNum(row, "numVar") || 1) : 1);
+    const baseMdx = rawFile + ".mdx";
+    const varMdx = numVar > 1
+      ? (rawFile + Math.max(0, Math.min((doo.variation || 0) | 0, Math.max(0, (numVar | 0) - 1))) + ".mdx")
+      : baseMdx;
+
+    if (map.map && typeof map.map.get === "function") {
+      const mVar = map.map.get(varMdx);
+      if (mVar) return mVar.name || varMdx;
+      const mBase = map.map.get(baseMdx);
+      if (mBase) return mBase.name || baseMdx;
+    }
+    return varMdx;
+  }
+
+  function isDoodadWalkableActive(map, doodadObj) {
+    if (!map || !doodadObj || !doodadObj.dooDoodad) return false;
+    const doo = doodadObj.dooDoodad;
+    if (doo.flags === 0 || doo.life === 0) return false;
+    const spec = typeof map.getEntityPathingSpec === "function"
+      ? map.getEntityPathingSpec("doodad", doo.id)
+      : null;
+    return !!(spec && spec.walkable);
+  }
+
+  function loadWalkableGeosetsForPath(map, modelPath) {
+    ensureWalkableSurfaces(map);
+    const key = normalizeAssetPath(modelPath).toLowerCase();
+    if (!key) return Promise.resolve([]);
+    if (map._w3sWalkableMeshCache.has(key)) {
+      return map._w3sWalkableMeshCache.get(key);
+    }
+
+    const promise = (async () => {
+      try {
+        let bytes = null;
+        if (map.map && typeof map.map.get === "function") {
+          const entry = map.map.get(modelPath) || map.map.get(modelPath.replace(/\//g, "\\"));
+          if (entry && typeof entry.bytes === "function") {
+            bytes = entry.bytes();
+          }
+        }
+        if (!bytes && typeof fetch === "function") {
+          const url = "https://w3studio.local/mpq/" + modelPath.replace(/\\/g, "/");
+          const resp = await fetch(url);
+          if (resp && resp.ok) {
+            bytes = new Uint8Array(await resp.arrayBuffer());
+          }
+        }
+        if (!bytes || bytes.length < 12) return [];
+        const geosets = parseMdxWalkableGeosets(bytes);
+        if (geosets.length > 0) return geosets;
+        // Fallback for text MDL walkable models if ModelViewer.parsers.mdlx.Model is present
+        if (window.ModelViewer && window.ModelViewer.parsers && window.ModelViewer.parsers.mdlx && window.ModelViewer.parsers.mdlx.Model) {
+          try {
+            const parsed = new window.ModelViewer.parsers.mdlx.Model();
+            parsed.load(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+            return (parsed.geosets || [])
+              .filter((g) => g && g.vertices && g.faces && (g.lod === 0 || g.lod === -1 || g.lod === undefined))
+              .map((g) => ({ vertices: g.vertices, faces: g.faces }));
+          } catch {}
+        }
+        return [];
+      } catch (err) {
+        console.debug("[W3Studio Fixes] Walkable MDX geometry load skipped:", modelPath, err);
+        return [];
+      }
+    })();
+
+    map._w3sWalkableMeshCache.set(key, promise);
+    return promise;
+  }
+
+  function regroundUnitsOverBox(map, box) {
+    if (!map || !box || !Array.isArray(map.units) || map.units.length === 0 || typeof map.heightAt !== "function") {
+      return;
+    }
+    const minX = box.minX - 64;
+    const maxX = box.maxX + 64;
+    const minY = box.minY - 64;
+    const maxY = box.maxY + 64;
+    let moved = false;
+
+    for (let i = 0; i < map.units.length; i++) {
+      const u = map.units[i];
+      if (!u || !u.dooUnit || !u.dooUnit.location) continue;
+      const loc = u.dooUnit.location;
+      const ux = loc[0], uy = loc[1];
+      if (ux < minX || ux > maxX || uy < minY || uy > maxY) continue;
+      const newZ = map.heightAt(ux, uy);
+      if (Math.abs((loc[2] || 0) - newZ) > 0.25) {
+        loc[2] = newZ;
+        if (typeof u.applyTransform === "function") {
+          u.applyTransform(ux, uy, newZ, u.dooUnit.angle, u.dooUnit.scale[0] || 1);
+        } else if (u.instance && typeof u.instance.setLocation === "function") {
+          u.instance.setLocation([ux, uy, newZ + (u.moveHeight || 0)]);
+        }
+        moved = true;
+      }
+    }
+
+    if (moved && typeof window._w3sPulseRender === "function") {
+      window._w3sPulseRender(30);
+    }
+  }
+
+  function syncWalkableSurfaceForDoodad(map, doodadObj) {
+    if (!map || map._w3sDead || !doodadObj || !doodadObj.dooDoodad) return;
+    const surfaces = ensureWalkableSurfaces(map);
+    const doo = doodadObj.dooDoodad;
+    const destId = doodadObj.creationNumber !== undefined
+      ? doodadObj.creationNumber
+      : (doo.editorId !== undefined ? doo.editorId : doodadObj);
+
+    if (!isDoodadWalkableActive(map, doodadObj)) {
+      const removed = surfaces.remove(destId);
+      if (removed) regroundUnitsOverBox(map, removed);
+      return;
+    }
+
+    const modelPath = resolveDoodadWalkableModelPath(map, doodadObj);
+    if (!modelPath) return;
+
+    const placement = {
+      x: doo.location[0] || 0,
+      y: doo.location[1] || 0,
+      z: doo.location[2] || 0,
+      angle: doo.angle || 0,
+      scale: [
+        (doo.scale && doo.scale[0]) || 1,
+        (doo.scale && doo.scale[1]) || (doo.scale && doo.scale[0]) || 1,
+        (doo.scale && doo.scale[2]) || (doo.scale && doo.scale[0]) || 1
+      ]
+    };
+    const token = (doodadObj._w3sWalkToken || 0) + 1;
+    doodadObj._w3sWalkToken = token;
+
+    loadWalkableGeosetsForPath(map, modelPath).then((geosets) => {
+      if (map._w3sDead || doodadObj._w3sWalkToken !== token) return;
+      if (!isDoodadWalkableActive(map, doodadObj)) {
+        const removed = surfaces.remove(destId);
+        if (removed) regroundUnitsOverBox(map, removed);
+        return;
+      }
+      const prev = surfaces.get(destId);
+      const next = surfaces.set(destId, geosets, placement);
+      if (prev) regroundUnitsOverBox(map, prev);
+      if (next) regroundUnitsOverBox(map, next);
+    });
+  }
+
+  const origHeightAt = proto.heightAt;
+  if (typeof origHeightAt === "function") {
+    proto.terrainHeightAt = origHeightAt;
+    proto.walkableHeightAt = function (x, y) {
+      const ws = this._w3sWalkableSurfaces;
+      return ws && ws.count > 0 ? ws.heightAt(x, y) : -Infinity;
+    };
+    proto.heightAt = function (x, y) {
+      const groundZ = origHeightAt.call(this, x, y);
+      const ws = this._w3sWalkableSurfaces;
+      if (!ws || ws.count === 0) return groundZ;
+      const deckZ = ws.heightAt(x, y);
+      return deckZ > groundZ ? deckZ : groundZ;
+    };
+  }
+
   const origLoadDoodads = proto.loadDoodadsAndDestructibles;
   proto.loadDoodadsAndDestructibles = function () {
+    ensureWalkableSurfaces(this);
     if (!this._w3sDoodadsHooked && Array.isArray(this.doodads)) {
       this._w3sDoodadsHooked = true;
       const self = this;
@@ -3338,6 +5188,9 @@ void main() {
           applyLiveObjectOverrideToDoodad(self, item, curOverrides);
         }
         const res = origPushD(...items);
+        for (const item of items) {
+          syncWalkableSurfaceForDoodad(self, item);
+        }
         scheduleRebuildShadowDecals(self);
         return res;
       };
@@ -3433,6 +5286,10 @@ void main() {
       rebuildDynamicUnitShadowDecals(this);
       const box = snapshotEntityFootprint(this, "doodad", spec.id, loc);
       if (box) this.syncLiveWpmBox(box, null);
+      if (Array.isArray(this.doodads) && spec.creationNumber !== undefined) {
+        const added = this.doodads.find((d) => d && d.creationNumber === spec.creationNumber);
+        if (added) syncWalkableSurfaceForDoodad(this, added);
+      }
     }
     return res;
   };
@@ -3478,6 +5335,7 @@ void main() {
       const oldBox = oldDoo ? snapshotEntityFootprint(this, "doodad", oldDoo.id, [oldDoo.x, oldDoo.y, 0]) : null;
       const newBox = snapshotEntityFootprint(this, "doodad", existing.dooDoodad.id, newLoc);
       this.syncLiveWpmBox(oldBox, newBox);
+      syncWalkableSurfaceForDoodad(this, existing);
     }
     return res;
   };
@@ -3654,6 +5512,10 @@ void main() {
       rebuildDynamicUnitShadowDecals(this);
       const oldBox = snapshotEntityFootprint(this, "doodad", oldDoo.id, [oldDoo.x, oldDoo.y, 0]);
       this.syncLiveWpmBox(oldBox, null);
+      if (this._w3sWalkableSurfaces) {
+        const removed = this._w3sWalkableSurfaces.remove(creationNumber);
+        if (removed) regroundUnitsOverBox(this, removed);
+      }
     }
     return res;
   };
@@ -3664,6 +5526,8 @@ void main() {
     if (!shader) return;
 
     const gl = this.viewer.gl;
+    const tracker = installGlPipelineStateTracker(gl);
+    const savedState = tracker ? tracker.save() : null;
     const webgl = this.viewer.webgl;
     const u = shader.uniforms;
     const a = shader.attribs;
@@ -3727,9 +5591,13 @@ void main() {
       gl.drawElements(gl.TRIANGLES, batch.indexCount, gl.UNSIGNED_SHORT, 0);
     }
 
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-    gl.disable(gl.POLYGON_OFFSET_FILL);
-    gl.depthMask(true);
+    if (tracker && savedState) {
+      tracker.restore(savedState);
+    } else {
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.disable(gl.POLYGON_OFFSET_FILL);
+      gl.depthMask(true);
+    }
   };
 
   const origRenderShadows = proto.renderShadows;
@@ -3745,15 +5613,54 @@ void main() {
     origRenderShadows.apply(this, arguments);
   };
 
+  const origRender = proto.render;
+  proto.render = function () {
+    if (!this.anyReady) return;
+    const ws = this.worldScene;
+    const sky = this._w3sSkyDome;
+    if (ws && ws.color && ws.color.length >= 4) {
+      const fog = this._w3sVisuals && this._w3sVisuals.fog;
+      if (sky && sky.active) {
+        ws.color[0] = 0.05; ws.color[1] = 0.05; ws.color[2] = 0.07; ws.color[3] = 1;
+      } else if (fog && Array.isArray(fog.color) && fog.color.length >= 3) {
+        ws.color[0] = fog.color[0]; ws.color[1] = fog.color[1]; ws.color[2] = fog.color[2]; ws.color[3] = 1;
+      }
+    }
+    if (sky && sky.active && ws) {
+      ws.startFrame();
+      sky.renderBehind();
+      this.renderGround();
+      this.renderCliffs();
+      this.renderShadows();
+      ws.renderOpaque();
+      this.renderWater();
+      ws.renderTranslucent();
+      return;
+    }
+    if (typeof origRender === "function") {
+      return origRender.apply(this, arguments);
+    }
+  };
+
   const origDie = proto.die;
   proto.die = function () {
     this._w3sDead = true;
-    if (Array.isArray(this._w3sShoreInstances)) {
-      for (const inst of this._w3sShoreInstances) {
-        try { inst.setScene(null); } catch {}
-      }
-      this._w3sShoreInstances.length = 0;
+    if (this._w3sSkyDome) {
+      try { this._w3sSkyDome.dispose(); } catch {}
+      this._w3sSkyDome = null;
     }
+    if (this._w3sWalkableSurfaces) {
+      this._w3sWalkableSurfaces.clear();
+    }
+    if (this._w3sWalkableMeshCache instanceof Map) {
+      this._w3sWalkableMeshCache.clear();
+    }
+    if (this._w3sCamHeightTimer) {
+      clearTimeout(this._w3sCamHeightTimer);
+      this._w3sCamHeightTimer = 0;
+    }
+    this._w3sCameraHeightField = null;
+    clearShorelineInstances(this);
     if (this._w3sSplatBatches instanceof Map) {
       const gl = this.viewer && this.viewer.gl;
       for (const batch of this._w3sSplatBatches.values()) {
@@ -3768,6 +5675,134 @@ void main() {
       this._w3sUnitSplatBatchMap.clear();
     }
     return origDie.apply(this, arguments);
+  };
+
+  // =========================================================================
+  // 4e6. Block O4: Terrain-Aware Camera Height Field (adapted from OpenWar3 cameraHeight.ts, MIT)
+  // WC3's camera focus rides a separable Gaussian blur (sigma = 4 cells = 512 world units) of
+  // terrain corner heights so panning smoothly glides over cliffs, ponds, and riverbeds.
+  // =========================================================================
+  const CAMERA_HEIGHT_SIGMA = 4;
+
+  class CameraHeightField {
+    constructor(corners, cols, rows, centerOffset, effectiveLayers, sigma) {
+      this.w = Math.max(0, (cols | 0) + 1);
+      this.h = Math.max(0, (rows | 0) + 1);
+      this.ox = (centerOffset && centerOffset[0]) || 0;
+      this.oy = (centerOffset && centerOffset[1]) || 0;
+      this.sigma = Number.isFinite(sigma) && sigma > 0 ? sigma : CAMERA_HEIGHT_SIGMA;
+      this.z = new Float32Array(this.w * this.h);
+      if (this.w < 2 || this.h < 2 || !corners) return;
+
+      const raw = new Float32Array(this.w * this.h);
+      for (let y = 0; y < this.h; y++) {
+        const row = corners[y];
+        const eRow = effectiveLayers && effectiveLayers[y];
+        if (!row) continue;
+        const base = y * this.w;
+        for (let x = 0; x < this.w; x++) {
+          const c = row[x];
+          if (!c) continue;
+          const effL = (eRow && eRow[x] !== undefined) ? eRow[x] : c.layerHeight;
+          raw[base + x] = (c.groundHeight + effL - 2) * 128;
+        }
+      }
+
+      const r = Math.ceil(this.sigma * 3);
+      const k = new Float32Array(2 * r + 1);
+      const twoSigSq = 2 * this.sigma * this.sigma;
+      for (let i = -r; i <= r; i++) {
+        k[i + r] = Math.exp(-(i * i) / twoSigSq);
+      }
+
+      const w = this.w, h = this.h;
+      const horiz = new Float32Array(w * h);
+      for (let y = 0; y < h; y++) {
+        const rowOff = y * w;
+        for (let x = 0; x < w; x++) {
+          let sum = 0, norm = 0;
+          const x0 = Math.max(0, x - r);
+          const x1 = Math.min(w - 1, x + r);
+          for (let sx = x0; sx <= x1; sx++) {
+            const wt = k[sx - x + r];
+            sum += raw[rowOff + sx] * wt;
+            norm += wt;
+          }
+          horiz[rowOff + x] = norm > 0 ? sum / norm : raw[rowOff + x];
+        }
+      }
+
+      const out = this.z;
+      for (let y = 0; y < h; y++) {
+        const y0 = Math.max(0, y - r);
+        const y1 = Math.min(h - 1, y + r);
+        const rowOff = y * w;
+        for (let x = 0; x < w; x++) {
+          let sum = 0, norm = 0;
+          for (let sy = y0; sy <= y1; sy++) {
+            const wt = k[sy - y + r];
+            sum += horiz[sy * w + x] * wt;
+            norm += wt;
+          }
+          out[rowOff + x] = norm > 0 ? sum / norm : horiz[rowOff + x];
+        }
+      }
+    }
+
+    heightAt(x, y) {
+      if (this.w < 2 || this.h < 2) return 0;
+      const fx = Math.min(Math.max((x - this.ox) / 128, 0), this.w - 1);
+      const fy = Math.min(Math.max((y - this.oy) / 128, 0), this.h - 1);
+      const x0 = Math.min(Math.floor(fx), this.w - 2);
+      const y0 = Math.min(Math.floor(fy), this.h - 2);
+      const tx = fx - x0;
+      const ty = fy - y0;
+      const z = this.z;
+      const w = this.w;
+      const r0 = y0 * w + x0;
+      const r1 = (y0 + 1) * w + x0;
+      const a = z[r0] * (1 - tx) + z[r0 + 1] * tx;
+      const b = z[r1] * (1 - tx) + z[r1 + 1] * tx;
+      return a * (1 - ty) + b * ty;
+    }
+  }
+
+  window.W3StudioCameraHeightField = CameraHeightField;
+
+  function initCameraHeightFieldForMap(map) {
+    if (!map || !map.corners || !map.columns || !map.rows) return;
+    map._w3sCameraHeightField = new CameraHeightField(
+      map.corners,
+      map.columns,
+      map.rows,
+      map.centerOffset,
+      map.effectiveLayers,
+      CAMERA_HEIGHT_SIGMA
+    );
+  }
+
+  function scheduleCameraHeightFieldRebuild(map) {
+    if (!map || map._w3sDead) return;
+    if (map._w3sCamHeightTimer) clearTimeout(map._w3sCamHeightTimer);
+    map._w3sCamHeightTimer = setTimeout(() => {
+      map._w3sCamHeightTimer = 0;
+      if (!map._w3sDead) initCameraHeightFieldForMap(map);
+    }, 160);
+  }
+
+  proto.cameraHeightAt = function (x, y) {
+    const field = this._w3sCameraHeightField;
+    const smoothZ = field
+      ? field.heightAt(x, y)
+      : (typeof this.terrainHeightAt === "function"
+        ? this.terrainHeightAt(x, y)
+        : (typeof this.heightAt === "function" ? this.heightAt(x, y) : 0));
+    const ws = this._w3sWalkableSurfaces;
+    if (ws && ws.count > 0) {
+      const deckZ = ws.heightAt(x, y);
+      if (deckZ > smoothZ) return deckZ;
+    }
+    return smoothZ;
   };
 
   const origReloadW3eTerrain = proto.reloadW3eTerrain;
@@ -3834,8 +5869,52 @@ void main() {
     } catch (err) {
       console.warn("[W3Studio Fixes] Tileset live reload warning:", err);
     }
-    return origReloadW3eTerrain.apply(this, arguments);
+    const res = await origReloadW3eTerrain.apply(this, arguments);
+    initTerrainCullerForMap(this);
+    initCameraHeightFieldForMap(this);
+    // Block O2: refresh live Boundary/Unplayable Area mask & shoreline waves after W3E reload
+    this._w3sShadowWorkBuf = null;
+    applyBoundaryToShadowMap(this);
+    refreshShorelineInstances(this);
+    return res;
   };
+
+  // Block O1 + O2 + O4: Keep culling bounds, Boundary shadow mask, shorelines & camera height field in sync
+  if (typeof proto.patchW3eCorners === "function") {
+    const origPatchW3eCorners = proto.patchW3eCorners;
+    proto.patchW3eCorners = function (patches, minX, maxX, minY, maxY, cliffsChanged) {
+      const res = origPatchW3eCorners.apply(this, arguments);
+      if (this._w3sTerrainCull) {
+        if (Number.isFinite(minX) && Number.isFinite(maxX) && Number.isFinite(minY) && Number.isFinite(maxY)) {
+          this._w3sTerrainCull.updateRegion(minX, maxX, minY, maxY, this.corners);
+        } else {
+          this._w3sTerrainCull.rebuildAllBoxes(this.corners, this.waterHeightOffset || 0);
+        }
+      }
+      let touchedBoundary = false;
+      let touchedWater = !!cliffsChanged;
+      let touchedHeight = !!cliffsChanged;
+      if (Array.isArray(patches)) {
+        for (let i = 0; i < patches.length; i++) {
+          const p = patches[i];
+          if (!p) continue;
+          if (p.boundary !== undefined || p.mapEdge !== undefined || p.flags !== undefined) touchedBoundary = true;
+          if (p.water !== undefined || p.waterHeight !== undefined || p.layerHeight !== undefined) touchedWater = true;
+          if (p.groundHeight !== undefined || p.layerHeight !== undefined) touchedHeight = true;
+        }
+      }
+      if (touchedBoundary) {
+        applyBoundaryToShadowMap(this, minX, maxX, minY, maxY);
+      }
+      if (touchedWater) {
+        scheduleShorelineRebuild(this);
+      }
+      if (touchedHeight) {
+        scheduleCameraHeightFieldRebuild(this);
+      }
+      return res;
+    };
+  }
 
   const origUpdate = proto.update;
   proto.update = function () {
@@ -3844,6 +5923,14 @@ void main() {
       this.applyLiveObjectOverrides(curOverrides);
     }
     origUpdate.apply(this, arguments);
+    if (this.anyReady) {
+      if (this._w3sSkyDome && this._w3sSkyDome.active && this.worldScene && this.worldScene.camera) {
+        this._w3sSkyDome.follow(this.worldScene.camera);
+      }
+      if (this._w3sShoreRecords && this._w3sShoreRecords.length > 0) {
+        updateShorelineVisibility(this);
+      }
+    }
     if (this.anyReady && this._waterUvOffset && this._waterScrollRate) {
       this._waterUvOffset[0] = (this._waterUvOffset[0] + this._waterScrollRate[0] * (1 / 60)) % 1.0;
       this._waterUvOffset[1] = (this._waterUvOffset[1] + this._waterScrollRate[1] * (1 / 60)) % 1.0;

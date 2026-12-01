@@ -629,6 +629,14 @@ public partial class WorldMap3DViewportControl : UserControl
         WvMap.CoreWebView2.PostWebMessageAsJson(json);
     }
 
+    public void SetSkyModel(string? skyPathOrPreset)
+    {
+        if (!_isEngineReady || WvMap.CoreWebView2 == null) return;
+        var sky = string.IsNullOrWhiteSpace(skyPathOrPreset) ? "auto" : skyPathOrPreset.Trim();
+        var json = JsonSerializer.Serialize(new { action = "set_sky", sky });
+        WvMap.CoreWebView2.PostWebMessageAsJson(json);
+    }
+
     public void SetTerrainBrush(bool active, int size, bool isSquare, string? shape = null, string? brushMode = null)
     {
         if (!_isEngineReady || WvMap.CoreWebView2 == null) return;

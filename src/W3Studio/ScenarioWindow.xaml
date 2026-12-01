@@ -50,7 +50,16 @@
                             </Border>
                             <Border Background="{DynamicResource Win10WindowBg}" BorderBrush="{DynamicResource Win10Border}" BorderThickness="1" Padding="10">
                                 <StackPanel>
-                                    <TextBlock Text="PANTALLA DE CARGA (LOADING SCREEN)" FontWeight="Bold" Foreground="{DynamicResource ThemeAccentText}" Margin="0,0,0,8"/>
+                                    <DockPanel Margin="0,0,0,8">
+                                        <Button DockPanel.Dock="Right"
+                                                Style="{StaticResource Win10ClassicButton}"
+                                                Padding="8,2"
+                                                FontSize="11"
+                                                Content="👁 Vista Previa"
+                                                ToolTip="Previsualiza cómo se verá esta pantalla de carga dentro de Warcraft III (con colores |c, FullScreen.blp / 4 cuadrantes y panel de jugadores)"
+                                                Click="BtnPreviewLoadingScreen_Click"/>
+                                        <TextBlock Text="PANTALLA DE CARGA (LOADING SCREEN)" FontWeight="Bold" Foreground="{DynamicResource ThemeAccentText}" VerticalAlignment="Center"/>
+                                    </DockPanel>
                                     <TextBlock Text="Fondo / Modelo (.mdx custom o campaña):" FontWeight="SemiBold" Margin="0,0,0,2"/>
                                     <Grid Margin="0,0,0,6">
                                         <Grid.ColumnDefinitions>

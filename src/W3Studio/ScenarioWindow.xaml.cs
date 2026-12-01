@@ -287,6 +287,21 @@ public partial class ScenarioWindow : Window
         }
     }
 
+    private void BtnPreviewLoadingScreen_Click(object sender, RoutedEventArgs e)
+    {
+        var preview = new LoadingScreenPreviewWindow(
+            _project,
+            _blpService,
+            overridePath: TxtLoadingPath.Text,
+            overrideTitle: TxtLoadingTitle.Text,
+            overrideSubtitle: TxtLoadingSubtitle.Text,
+            overrideBody: TxtLoadingText.Text)
+        {
+            Owner = this
+        };
+        preview.ShowDialog();
+    }
+
     private void BtnApply_Click(object sender, RoutedEventArgs e)
     {
         var info = EnsureMapInfo();

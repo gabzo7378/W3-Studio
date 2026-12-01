@@ -168,35 +168,53 @@
                             <RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
 
-                        <TextBlock Grid.Row="0" Text="VISTA PREVIA IN-GAME WARCRAFT III 1.27b" FontWeight="Bold" FontSize="11" Foreground="{DynamicResource ThemeAccentText}" Margin="0,0,0,5"/>
+                        <DockPanel Grid.Row="0" Margin="0,0,0,5">
+                            <CheckBox x:Name="ChkSimulateFormulas"
+                                      DockPanel.Dock="Right"
+                                      IsChecked="True"
+                                      Content="Evaluar &lt;Raw,Campo&gt;"
+                                      FontSize="10.5"
+                                      VerticalAlignment="Center"
+                                      Checked="ChkSimulateFormulas_Changed"
+                                      Unchecked="ChkSimulateFormulas_Changed"/>
+                            <TextBlock Text="VISTA PREVIA IN-GAME WC3 1.27b" FontWeight="Bold" FontSize="11" Foreground="{DynamicResource ThemeAccentText}" VerticalAlignment="Center"/>
+                        </DockPanel>
 
                         <Border Grid.Row="1"
-                                Background="#080A0F"
+                                Background="#EB182231"
                                 BorderBrush="#C8A858"
                                 BorderThickness="2"
                                 CornerRadius="3"
                                 Padding="14">
                             <ScrollViewer VerticalScrollBarVisibility="Auto">
                                 <StackPanel>
-                                    <DockPanel Margin="0,0,0,8">
-                                        <Border DockPanel.Dock="Left" Width="36" Height="36" BorderBrush="#C8A858" BorderThickness="1.5" Background="#141820" Margin="0,0,10,0">
+                                    <DockPanel Margin="0,0,0,6">
+                                        <Border DockPanel.Dock="Left" Width="36" Height="36" BorderBrush="#C8A858" BorderThickness="1.5" Background="#101520" Margin="0,0,10,0">
                                             <Image x:Name="ImgStudioPreviewIcon" Stretch="Fill" RenderOptions.BitmapScalingMode="HighQuality"/>
                                         </Border>
-                                        <TextBlock x:Name="TxtLivePreviewBasic"
-                                                   FontSize="13.5"
-                                                   FontWeight="SemiBold"
-                                                   Foreground="#F5F5F5"
-                                                   TextWrapping="Wrap"
-                                                   VerticalAlignment="Center"/>
+                                        <StackPanel VerticalAlignment="Center">
+                                            <TextBlock x:Name="TxtLivePreviewBasic"
+                                                       FontSize="12.5"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="#F5F5F5"
+                                                       TextWrapping="Wrap"/>
+                                            <WrapPanel x:Name="PanelPreviewCosts" Orientation="Horizontal" Margin="0,3,0,0"/>
+                                        </StackPanel>
                                     </DockPanel>
 
-                                    <Rectangle Height="1" Fill="#584822" Margin="0,0,0,8"/>
+                                    <Rectangle Height="1" Fill="#66584822" Margin="0,0,0,7"/>
 
                                     <TextBlock x:Name="TxtLivePreviewExtended"
                                                FontSize="12.5"
-                                               Foreground="#EBEBEB"
+                                               Foreground="#F2F2F2"
                                                TextWrapping="Wrap"
                                                LineHeight="18"/>
+
+                                    <TextBlock x:Name="TxtFormulaStatus"
+                                               FontSize="10.5"
+                                               Foreground="#9AA4B2"
+                                               Margin="0,10,0,0"
+                                               TextWrapping="Wrap"/>
                                 </StackPanel>
                             </ScrollViewer>
                         </Border>
@@ -268,9 +286,34 @@
                             <Button x:Name="BtnApplyQwerBatch"
                                     Style="{StaticResource Win10ClassicButton}"
                                     Height="32"
+                                    Margin="0,0,0,10"
                                     ToolTip="Recorre todas las Habilidades, Unidades, Ítems y Mejoras personalizadas/modificadas del mapa y les asigna QWER según su casilla (ButtonPosX, ButtonPosY)"
                                     Content="🚀 Auto-QWER en Lote (Objetos del Mapa)"
                                     Click="BtnApplyQwerBatch_Click"/>
+
+                            <Separator Margin="0,0,0,10"/>
+                            <TextBlock Text="ARCHIVO CUSTOMKEYS.TXT (BLIZZARD 11 CLAVES)" FontWeight="Bold" FontSize="10.5" Foreground="{DynamicResource ThemeAccentText}" Margin="0,0,0,6"/>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="6"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Button Grid.Column="0"
+                                        Style="{StaticResource Win10ClassicButton}"
+                                        Height="28"
+                                        FontSize="11"
+                                        Content="📤 Exportar..."
+                                        ToolTip="Exporta las hotkeys y tooltips del mapa a un archivo CustomKeys.txt oficial de Warcraft III"
+                                        Click="BtnExportCustomKeys_Click"/>
+                                <Button Grid.Column="2"
+                                        Style="{StaticResource Win10ClassicButton}"
+                                        Height="28"
+                                        FontSize="11"
+                                        Content="📥 Importar..."
+                                        ToolTip="Importa un archivo CustomKeys.txt oficial y actualiza las hotkeys/posiciones/tooltips de los objetos coincidentes del mapa"
+                                        Click="BtnImportCustomKeys_Click"/>
+                            </Grid>
                         </StackPanel>
                     </Border>
 

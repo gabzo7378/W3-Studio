@@ -406,7 +406,7 @@ public static class Wc3ColorizerAndHotkeyService
         };
     }
 
-    private static (int X, int Y) ResolveEffectiveButtonPos(W3ObjectEntry entry, WarcraftBaseDataService? baseData)
+    public static (int X, int Y) ResolveEffectiveButtonPos(W3ObjectEntry entry, WarcraftBaseDataService? baseData)
     {
         var (xField, yField) = ObjectEditorHelper.GetButtonPositionFieldIds(entry.Category);
         var baseMeta = baseData?.GetBaseObject(!string.IsNullOrEmpty(entry.BaseRawcode) ? entry.BaseRawcode : entry.Rawcode);

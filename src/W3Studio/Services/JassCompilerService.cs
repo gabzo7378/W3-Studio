@@ -27,14 +27,20 @@ public class JassCompilerService
         string sourceLabel = "war3map.j")
     {
         var sw = Stopwatch.StartNew();
-        var result = new ValidationResult { CompiledScript = scriptText };
+        // Block O6 (OpenWar3 lexer.ts): sanitize UTF-8 BOM & bare-CR line endings before compilation/PJass
+        string normalizedInput = NativeVjassTranspilerService.NormalizeWc3ScriptLineEndings(scriptText);
+        if (scriptText != null && scriptText.Contains("\r\n", StringComparison.Ordinal))
+            normalizedInput = normalizedInput.Replace("\n", "\r\n");
+
+        var result = new ValidationResult { CompiledScript = normalizedInput };
 
         await Task.Run(() =>
         {
+            string workingScript = normalizedInput;
             // 1. Check if script contains vJASS / Zinc / scattered globals constructs
-            var hasVjassConstructs = NativeVjassTranspilerService.ContainsVjassOrZincConstructs(scriptText) ||
+            var hasVjassConstructs = NativeVjassTranspilerService.ContainsVjassOrZincConstructs(workingScript) ||
                 Regex.IsMatch(
-                    scriptText,
+                    workingScript,
                     @"\b(library|library_once|endlibrary|scope|endscope|struct|endstruct|method|endmethod|textmacro|runtextmacro|static\s+if)\b|//!\s*(import|external|textmacro|runtextmacro|zinc|novjass)",
                     RegexOptions.Multiline);
 
@@ -49,7 +55,7 @@ public class JassCompilerService
             {
                 // 2A. Native C# vJASS + Zinc Transpiler (instant, zero 32-bit external dependency)
                 var baseDir = File.Exists(sourceLabel) ? Path.GetDirectoryName(sourceLabel) : null;
-                var transpile = NativeVjassTranspilerService.Transpile(scriptText, sourceLabel, baseDir);
+                var transpile = NativeVjassTranspilerService.Transpile(workingScript, sourceLabel, baseDir);
                 foreach (var diag in transpile.Diagnostics)
                 {
                     result.Diagnostics.Add(diag);
@@ -74,8 +80,8 @@ public class JassCompilerService
             else
             {
                 // 2B. Built-in 1.27b Compatibility & Structural Analysis on JASS source
-                Run127bCompatibilityChecks(scriptText, sourceLabel, result);
-                File.WriteAllText(inputScriptPath, scriptText, new UTF8Encoding(false));
+                Run127bCompatibilityChecks(workingScript, sourceLabel, result);
+                File.WriteAllText(inputScriptPath, workingScript, new UTF8Encoding(false));
 
                 if (hasVjassConstructs && File.Exists(settings.CliJassHelperPath) && File.Exists(commonJ) && File.Exists(blizzardJ))
                 {
@@ -166,9 +172,45 @@ public class JassCompilerService
         return rawLine;
     }
 
+    private static string BlankStringLiterals(string line)
+    {
+        if (!line.Contains('"', StringComparison.Ordinal))
+            return line;
+        var sb = new StringBuilder(line.Length);
+        bool inStr = false;
+        for (int i = 0; i < line.Length; i++)
+        {
+            char c = line[i];
+            if (inStr)
+            {
+                if (c == '\\' && i + 1 < line.Length)
+                {
+                    sb.Append("  ");
+                    i++;
+                }
+                else if (c == '"')
+                {
+                    inStr = false;
+                    sb.Append('"');
+                }
+                else
+                {
+                    sb.Append(' ');
+                }
+            }
+            else
+            {
+                sb.Append(c);
+                if (c == '"')
+                    inStr = true;
+            }
+        }
+        return sb.ToString();
+    }
+
     private static void Run127bCompatibilityChecks(string scriptText, string sourceLabel, ValidationResult result)
     {
-        var lines = scriptText.Split('\n');
+        var lines = NativeVjassTranspilerService.NormalizeWc3ScriptLineEndings(scriptText).Split('\n');
         var openFuncLine = 0;
         var inFunction = false;
         var seenExecutableInFunction = false;
@@ -189,8 +231,10 @@ public class JassCompilerService
             if (string.IsNullOrEmpty(codePart))
                 continue;
 
-            // Regla Crítica 1.27b: Prohibido usar nativas Blz* de 1.29+ / Reforged
-            var blzMatch = Regex.Match(codePart, @"\b(Blz[A-Za-z0-9_]+)\s*\(");
+            var codeNoStrings = BlankStringLiterals(codePart);
+
+            // Regla Crítica 1.27b: Prohibido usar nativas Blz* / OSKEY_* / FRAMEEVENT_* de 1.29+ / Reforged (ignorando strings)
+            var blzMatch = Regex.Match(codeNoStrings, @"\b(Blz[A-Za-z0-9_]+)\s*\(");
             if (blzMatch.Success)
             {
                 result.ErrorCount++;
@@ -243,7 +287,7 @@ public class JassCompilerService
                 }
             }
 
-            if (Regex.IsMatch(codePart, @"^(?:public\s+|private\s+|static\s+)*(?:function|method)\b"))
+            if (Regex.IsMatch(codePart, @"^(?:public\s+|private\s+|static\s+|constant\s+)*(?:function|method)\b"))
             {
                 inFunction = true;
                 seenExecutableInFunction = false;
@@ -256,11 +300,12 @@ public class JassCompilerService
             }
             else if (inFunction)
             {
-                if (Regex.IsMatch(codePart, @"^if\b"))
+                var stmtPart = Regex.Replace(codePart, @"^debug\s+", string.Empty);
+                if (Regex.IsMatch(stmtPart, @"^if\b"))
                 {
                     ifStack.Push(lineNum);
                 }
-                else if (Regex.IsMatch(codePart, @"^endif\b"))
+                else if (Regex.IsMatch(stmtPart, @"^endif\b"))
                 {
                     if (ifStack.Count > 0) ifStack.Pop();
                     else
@@ -276,11 +321,11 @@ public class JassCompilerService
                         });
                     }
                 }
-                else if (Regex.IsMatch(codePart, @"^loop\b"))
+                else if (Regex.IsMatch(stmtPart, @"^loop\b"))
                 {
                     loopStack.Push(lineNum);
                 }
-                else if (Regex.IsMatch(codePart, @"^endloop\b"))
+                else if (Regex.IsMatch(stmtPart, @"^endloop\b"))
                 {
                     if (loopStack.Count > 0) loopStack.Pop();
                     else
@@ -312,7 +357,7 @@ public class JassCompilerService
                         });
                     }
                 }
-                else if (Regex.IsMatch(codePart, @"^(?:set|call|if|loop|return|exitwhen)\b"))
+                else if (Regex.IsMatch(stmtPart, @"^(?:set|call|if|loop|return|exitwhen)\b"))
                 {
                     seenExecutableInFunction = true;
                 }

@@ -46,6 +46,21 @@ public partial class MainWindow : Window
     private bool _suppressTerrainUiEvents;
     private static readonly string[] LightingPresets = ["Dawn", "Noon", "Dusk", "Midnight"];
     private int _lightingPresetIndex = 1; // Noon
+    private static readonly (string Key, string Label)[] SkyPresets =
+    [
+        ("auto", "Auto (Map)"),
+        ("none", "None"),
+        ("lordaeron_summer", "Lordaeron Summer"),
+        ("lordaeron_fall", "Lordaeron Fall"),
+        ("lordaeron_winter", "Lordaeron Winter"),
+        ("dalaran", "Dalaran"),
+        ("felwood", "Felwood"),
+        ("outland", "Outland"),
+        ("fogged", "Fogged"),
+        ("blizzard", "Blizzard"),
+        ("generic", "Generic Sky")
+    ];
+    private int _skyPresetIndex = 0; // Auto (Map)
 
     public MainWindow()
     {
@@ -80,6 +95,7 @@ public partial class MainWindow : Window
             Sync3DPathingMetadata();
             Sync3DEditorMode();
             Map3DViewport.SetLightingPreset(LightingPresets[_lightingPresetIndex]);
+            Map3DViewport.SetSkyModel(SkyPresets[_skyPresetIndex].Key);
         };
         _undoService.HistoryChanged += UpdateUndoRedoMenuState;
         InitializeEntityEditorControls();
@@ -212,6 +228,9 @@ public partial class MainWindow : Window
             _lightingPresetIndex = presetIdx >= 0 ? presetIdx : 1;
             UpdateSidebarLightingLabel();
             Map3DViewport.SetLightingPreset(LightingPresets[_lightingPresetIndex]);
+            _skyPresetIndex = 0;
+            UpdateSidebarSkyLabel();
+            Map3DViewport.SetSkyModel(SkyPresets[_skyPresetIndex].Key);
             UpdateMapHeaderOverlay();
 
             // Populate Tool Palette, Triggers, Object Editor (F6), Imports, Variables
@@ -3920,6 +3939,26 @@ endlibrary
         _lightingPresetIndex = (_lightingPresetIndex + 1) % LightingPresets.Length;
         UpdateSidebarLightingLabel();
         Map3DViewport.SetLightingPreset(LightingPresets[_lightingPresetIndex]);
+    }
+
+    private void UpdateSidebarSkyLabel()
+    {
+        if (TxtSidebarSky == null) return;
+        TxtSidebarSky.Text = SkyPresets[_skyPresetIndex].Label;
+    }
+
+    private void BtnSkyPrev_Click(object sender, RoutedEventArgs e)
+    {
+        _skyPresetIndex = (_skyPresetIndex - 1 + SkyPresets.Length) % SkyPresets.Length;
+        UpdateSidebarSkyLabel();
+        Map3DViewport.SetSkyModel(SkyPresets[_skyPresetIndex].Key);
+    }
+
+    private void BtnSkyNext_Click(object sender, RoutedEventArgs e)
+    {
+        _skyPresetIndex = (_skyPresetIndex + 1) % SkyPresets.Length;
+        UpdateSidebarSkyLabel();
+        Map3DViewport.SetSkyModel(SkyPresets[_skyPresetIndex].Key);
     }
     private void BtnFocusTriggers_Click(object sender, RoutedEventArgs e) => OpenOrFocusTriggerEditorWindow();
     private void BtnFocusObjects_Click(object sender, RoutedEventArgs e) => OpenOrFocusObjectEditorWindow(W3ObjectCategory.Units);

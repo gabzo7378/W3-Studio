@@ -122,6 +122,11 @@ public partial class Wc3TooltipStudioWindow : Window
         RefreshLivePreviewAndBytes();
     }
 
+    private void ChkSimulateFormulas_Changed(object sender, RoutedEventArgs e)
+    {
+        RefreshLivePreviewAndBytes();
+    }
+
     private void RefreshLivePreviewAndBytes()
     {
         if (TxtLivePreviewBasic == null || TxtLivePreviewExtended == null || TxtByteCounter == null)
@@ -130,8 +135,59 @@ public partial class Wc3TooltipStudioWindow : Window
         string basic = TxtStudioBasic?.Text ?? string.Empty;
         string ext = TxtStudioExtended?.Text ?? string.Empty;
 
-        Wc3TooltipRenderer.RenderToTextBlock(TxtLivePreviewBasic, basic);
-        Wc3TooltipRenderer.RenderToTextBlock(TxtLivePreviewExtended, ext);
+        bool simFormulas = ChkSimulateFormulas?.IsChecked != false;
+        string previewBasic = basic;
+        string previewExt = ext;
+        int resolvedTotal = 0;
+        var unresolvedAll = new System.Collections.Generic.List<string>();
+
+        if (simFormulas)
+        {
+            var rBasic = Wc3TooltipAndCustomKeysService.EvaluateTooltipFormulas(basic, _project, _baseData, _activeEntry);
+            var rExt = Wc3TooltipAndCustomKeysService.EvaluateTooltipFormulas(ext, _project, _baseData, _activeEntry);
+            previewBasic = rBasic.ResolvedText;
+            previewExt = rExt.ResolvedText;
+            resolvedTotal = rBasic.ResolvedCount + rExt.ResolvedCount;
+            unresolvedAll.AddRange(rBasic.UnresolvedTokens);
+            unresolvedAll.AddRange(rExt.UnresolvedTokens);
+        }
+
+        Wc3TooltipRenderer.RenderToTextBlock(TxtLivePreviewBasic, previewBasic);
+        Wc3TooltipRenderer.RenderToTextBlock(TxtLivePreviewExtended, previewExt);
+
+        if (PanelPreviewCosts != null)
+        {
+            PanelPreviewCosts.Children.Clear();
+            var costs = Wc3TooltipAndCustomKeysService.ExtractTooltipCostSummary(_activeEntry, _baseData, 1);
+            void AddBadge(string label, Color fg)
+            {
+                PanelPreviewCosts.Children.Add(new TextBlock
+                {
+                    Text = label,
+                    FontSize = 11.5,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = new SolidColorBrush(fg),
+                    Margin = new Thickness(0, 0, 10, 0)
+                });
+            }
+            if (costs.GoldCost > 0) AddBadge($"🪙 {costs.GoldCost}", Color.FromRgb(0xFE, 0xD3, 0x12));
+            if (costs.LumberCost > 0) AddBadge($"🪵 {costs.LumberCost}", Color.FromRgb(0x74, 0xD6, 0x80));
+            if (costs.FoodUsed > 0) AddBadge($"🍖 {costs.FoodUsed}", Color.FromRgb(0xF5, 0xC6, 0x6D));
+            if (costs.ManaCost > 0) AddBadge($"💧 {costs.ManaCost} Maná", Color.FromRgb(0x4D, 0xB8, 0xFF));
+            if (costs.CooldownSeconds > 0) AddBadge($"⏱ {costs.CooldownSeconds:0.#}s", Color.FromRgb(0xC8, 0xD4, 0xE3));
+        }
+
+        if (TxtFormulaStatus != null)
+        {
+            if (!simFormulas)
+                TxtFormulaStatus.Text = "Modo crudo: mostrando etiquetas <Raw,Campo> sin evaluar.";
+            else if (resolvedTotal == 0 && unresolvedAll.Count == 0)
+                TxtFormulaStatus.Text = string.Empty;
+            else if (unresolvedAll.Count == 0)
+                TxtFormulaStatus.Text = $"✔ {resolvedTotal} fórmula(s) dinámica(s) resuelta(s) con valores reales del mapa.";
+            else
+                TxtFormulaStatus.Text = $"✔ {resolvedTotal} resuelta(s) • ⚠ {unresolvedAll.Count} sin resolver: {string.Join(", ", unresolvedAll.Distinct().Take(4))}";
+        }
 
         int byteCount = Encoding.UTF8.GetByteCount(ext);
         TxtByteCounter.Text = $"Ubertooltip: {byteCount} / 4095 bytes UTF-8";
@@ -516,6 +572,55 @@ public partial class Wc3TooltipStudioWindow : Window
     private void BtnScanConflicts_Click(object sender, RoutedEventArgs e)
     {
         RunConflictScan();
+    }
+
+    private void BtnExportCustomKeys_Click(object sender, RoutedEventArgs e)
+    {
+        if (_project == null)
+        {
+            MessageBox.Show(this, "Abre un mapa primero para exportar CustomKeys.txt.", "CustomKeys.txt", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        var dlg = new Microsoft.Win32.SaveFileDialog
+        {
+            Title = "Exportar CustomKeys.txt (Warcraft III)",
+            Filter = "Warcraft III CustomKeys (*.txt)|*.txt|Todos los archivos (*.*)|*.*",
+            FileName = "CustomKeys.txt"
+        };
+        if (dlg.ShowDialog(this) != true)
+            return;
+
+        string content = Wc3TooltipAndCustomKeysService.ExportCustomKeys(_project, _baseData, includeUnmodifiedStock: false);
+        System.IO.File.WriteAllText(dlg.FileName, content, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        TxtStudioStatus.Text = $"✔ CustomKeys.txt exportado correctamente: {System.IO.Path.GetFileName(dlg.FileName)}";
+    }
+
+    private void BtnImportCustomKeys_Click(object sender, RoutedEventArgs e)
+    {
+        if (_project == null)
+        {
+            MessageBox.Show(this, "Abre un mapa primero para importar CustomKeys.txt.", "CustomKeys.txt", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        var dlg = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "Importar CustomKeys.txt (Warcraft III)",
+            Filter = "Warcraft III CustomKeys (*.txt)|*.txt|Todos los archivos (*.*)|*.*"
+        };
+        if (dlg.ShowDialog(this) != true)
+            return;
+
+        string raw = System.IO.File.ReadAllText(dlg.FileName, Encoding.UTF8);
+        var res = Wc3TooltipAndCustomKeysService.ImportCustomKeysIntoProject(raw, _project, _baseData);
+        if (res.UpdatedEntries > 0)
+        {
+            AnyChangesApplied = true;
+            LoadActiveEntryIntoStudio();
+            RunConflictScan();
+        }
+        TxtStudioStatus.Text = $"CustomKeys.txt importado: {res.UpdatedEntries} objeto(s) actualizado(s) ({res.UpdatedFields} campos), {res.SkippedSections} sección(es) sin coincidencia.";
     }
 
     private void RunConflictScan()

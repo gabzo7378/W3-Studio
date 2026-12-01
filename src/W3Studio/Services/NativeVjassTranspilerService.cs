@@ -98,13 +98,22 @@ public static class NativeVjassTranspilerService
         public List<string> EmittedTopHelpers { get; } = new();
     }
 
+    public static string NormalizeWc3ScriptLineEndings(string? scriptText)
+    {
+        if (string.IsNullOrEmpty(scriptText))
+            return string.Empty;
+        // Block O6 (OpenWar3 lexer.ts): strip UTF-8 BOM and normalize CRLF + bare CR (old-Mac / map-protector scripts like DotA 6.71b)
+        return scriptText.TrimStart('\uFEFF').Replace("\r\n", "\n").Replace('\r', '\n');
+    }
+
     public static bool ContainsVjassOrZincConstructs(string scriptText)
     {
         if (string.IsNullOrWhiteSpace(scriptText))
             return false;
 
+        string normalized = NormalizeWc3ScriptLineEndings(scriptText);
         if (Regex.IsMatch(
-            scriptText,
+            normalized,
             @"^\s*(?:library|library_once|endlibrary|scope|endscope|struct|endstruct|static\s+if)\b|^\s*//!\s*(?:import|textmacro|runtextmacro|zinc|novjass)",
             RegexOptions.Multiline))
         {
@@ -112,7 +121,7 @@ public static class NativeVjassTranspilerService
         }
 
         // Check for multiple scattered globals ... endglobals blocks
-        int globalsCount = Regex.Matches(scriptText, @"^\s*globals\b", RegexOptions.Multiline).Count;
+        int globalsCount = Regex.Matches(normalized, @"^\s*globals\b", RegexOptions.Multiline).Count;
         return globalsCount > 1;
     }
 
@@ -133,7 +142,7 @@ public static class NativeVjassTranspilerService
         }
 
         string eol = scriptText.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
-        string normalized = scriptText.Replace("\r\n", "\n");
+        string normalized = NormalizeWc3ScriptLineEndings(scriptText);
 
         // 1. Protect //! novjass ... //! endnovjass blocks
         var novjassBlocks = new List<string>();
