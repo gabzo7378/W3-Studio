@@ -326,4 +326,37 @@ endfunction
                 $"Expected at least one resolved rain ambient sound to exist in 1.27b MPQs: {string.Join(", ", rainPaths)}");
         }
     }
+
+    [Fact]
+    public void ViewportFixes_RealDtAnimationClock_NoTreeFlyHOffset_PureBlackBoundaryChannel()
+    {
+        string fixesPath = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory, "..", "..", "..", "..", "..",
+            "src", "W3Studio", "WebResources", "map_viewer_fixes.js"));
+        Assert.True(File.Exists(fixesPath));
+        string js = File.ReadAllText(fixesPath);
+
+        // 1. Real dtMs forwarding on War3MapViewer.prototype.update (prevents 120/144/240Hz speedup)
+        Assert.Contains("War3MapViewer.prototype.update = function (dtMs)", js);
+        Assert.Contains("BaseModelViewer.prototype.update.call(this, safeDtMs);", js);
+
+        // 2. Doodads/Destructibles sit at exact war3map.doo Z without adding DestructableData.slk flyH
+        Assert.Contains("doodadObj.instance.setLocation([loc[0], loc[1], loc[2] || 0]);", js);
+        Assert.DoesNotContain("(loc[2] || 0) + flyH", js);
+
+        // 3. u_shadowMap packs Boundary (LUMINANCE -> pure black 1.0 - boundaryMask) separate from raw war3map.shd (ALPHA)
+        Assert.Contains("gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE_ALPHA, shdW, shdH, 0, gl.LUMINANCE_ALPHA", js);
+        Assert.Contains("* (1.0 - boundaryMask)", js);
+
+        // 4. Authentic WC3 1.27b CliffTypes.slk upperTile support (prevents Outland COrd from painting Oaby on upper cliff rims)
+        Assert.Contains("proto.cliffUpperIndex = function (cliffIndex)", js);
+        Assert.Contains("cliffRow.string(\"upperTile\")", js);
+        Assert.Contains("corner.layerHeight > minLayer ? this.cliffUpperIndex(ct) : this.cliffGroundIndex(ct)", js);
+
+        // 5. Authentic WC3 1.27b building & destructible shadow BLP stamping onto live 32x32 shadow map (never skipped by war3map.shd)
+        Assert.Contains("function extractShadowMaskFromGlTexture(map, tex, fileKey)", js);
+        Assert.Contains("function stampBuildingOrDestructibleShadow(map, shadowName, bx, by)", js);
+        Assert.Contains("stampBuildingOrDestructibleShadow(map, bldgSh, u.dooUnit.location[0], u.dooUnit.location[1]);", js);
+        Assert.Contains("stampBuildingOrDestructibleShadow(map, sh, d.dooDoodad.location[0], d.dooDoodad.location[1]);", js);
+    }
 }

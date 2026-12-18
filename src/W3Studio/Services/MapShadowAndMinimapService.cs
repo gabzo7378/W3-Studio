@@ -133,10 +133,13 @@ public static class MapShadowAndMinimapService
         if (sunDir.Z < 0.08f)
             sunDir = Vector3.Normalize(new Vector3(sunDir.X, sunDir.Y, 0.35f));
 
-        // 1. Build exact corner heights (groundHeight + effectiveLayer - 2) matching WC3 / WE 1.27b
+        // 1. Build exact corner heights matching WC3 / WE 1.27b (avoiding double-counting cliff layer!)
         var heights = new float[gridW * gridH];
         float maxMapZ = float.MinValue;
         float minMapZ = float.MaxValue;
+        byte[]? rawW3e = t.RawW3eBytes;
+        int w3eHdr = rawW3e != null ? TerrainBrushService.GetW3eCornerDataOffset(rawW3e) : -1;
+        bool hasRawW3e = rawW3e != null && w3eHdr >= 0 && rawW3e.Length >= w3eHdr + gridW * gridH * 7;
         bool hasHeights = t.GroundHeights != null && t.GroundHeights.GetLength(0) >= gridW && t.GroundHeights.GetLength(1) >= gridH;
         bool hasLayers = t.CliffLevels != null && t.CliffLevels.GetLength(0) >= gridW && t.CliffLevels.GetLength(1) >= gridH;
         bool hasRamps = t.RampFlags != null && t.RampFlags.GetLength(0) >= gridW && t.RampFlags.GetLength(1) >= gridH;
@@ -145,8 +148,7 @@ public static class MapShadowAndMinimapService
         {
             for (int x = 0; x < gridW; x++)
             {
-                float gh = hasHeights ? t.GroundHeights![x, y] : 0f;
-                float effLayer = hasLayers ? t.CliffLevels![x, y] : 2f;
+                float rampDeltaZ = 0f;
                 if (hasRamps && t.RampFlags![x, y] && hasLayers)
                 {
                     int myL = t.CliffLevels![x, y];
@@ -164,9 +166,24 @@ public static class MapShadowAndMinimapService
                             }
                         }
                     }
-                    if (hasHigherRamp) effLayer += 0.5f;
+                    if (hasHigherRamp) rampDeltaZ = 64f; // +0.5 cliff layer
                 }
-                float z = gh + (effLayer - 2f) * 128f;
+
+                float z;
+                if (hasRawW3e)
+                {
+                    int off = w3eHdr + (y * gridW + x) * 7;
+                    ushort gRaw = BitConverter.ToUInt16(rawW3e!, off);
+                    int layer = rawW3e![off + 6] & 0x0F;
+                    z = ((gRaw - 8192f) / 4f) + ((layer - 2) * 128f) + rampDeltaZ;
+                }
+                else
+                {
+                    // Fallback for synthetic in-memory W3TerrainData without RawW3eBytes
+                    float gh = hasHeights ? t.GroundHeights![x, y] : 0f;
+                    int layer = hasLayers ? t.CliffLevels![x, y] : 2;
+                    z = gh + ((layer - 2) * 128f) + rampDeltaZ;
+                }
                 heights[y * gridW + x] = z;
                 if (z > maxMapZ) maxMapZ = z;
                 if (z < minMapZ) minMapZ = z;

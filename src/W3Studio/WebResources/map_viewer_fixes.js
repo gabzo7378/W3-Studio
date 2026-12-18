@@ -18,6 +18,22 @@
     return;
   }
 
+  // Authentic WC3 1.27b animation clock fix:
+  // viewer.min.js's War3MapViewer.prototype.update() drops the dtMs argument and calls super.update()
+  // with its default 1000/60ms, causing animations to run 2x-4x too fast on 120/144/165/240Hz monitors.
+  // Forward the real elapsed dtMs to ModelViewer.prototype.update so 1000 MDX ticks == 1 real second.
+  const BaseModelViewer = MV.viewer.ModelViewer;
+  if (BaseModelViewer && BaseModelViewer.prototype && typeof BaseModelViewer.prototype.update === "function") {
+    War3MapViewer.prototype.update = function (dtMs) {
+      if (!this.map) return;
+      const safeDtMs = (typeof dtMs === "number" && Number.isFinite(dtMs) && dtMs > 0)
+        ? Math.min(100, dtMs)
+        : (1000 / 60);
+      BaseModelViewer.prototype.update.call(this, safeDtMs);
+      this.map.update(safeDtMs);
+    };
+  }
+
   const GL_PREC =
     "\n#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\n";
 
@@ -754,11 +770,11 @@ vec3 applyW3MdxFog(vec3 rgb) {
     const shdW = (map.columns | 0) * 4;
     const shdH = (map.rows | 0) * 4;
     if (shdW <= 0 || shdH <= 0) return null;
-    if (map._w3sShadowWorkBuf && map._w3sShadowWorkBuf.length === shdW * shdH) {
+    if (map._w3sShadowWorkBuf && map._w3sShadowWorkBuf.length === shdW * shdH * 2) {
       return map._w3sShadowWorkBuf;
     }
 
-    let buf = null;
+    let shdBuf = null;
     let hasAuthenticShd = false;
     const shdFile = map.map && map.map.get("war3map.shd");
     if (shdFile) {
@@ -766,60 +782,37 @@ vec3 applyW3MdxFog(vec3 rgb) {
         const sb = shdFile.bytes();
         if (sb && sb.length >= shdW * shdH) {
           if (isSimulatedW3sShd(map, sb, shdW, shdH)) {
-            buf = new Uint8Array(shdW * shdH);
+            shdBuf = new Uint8Array(shdW * shdH);
           } else {
             const totalCells = shdW * shdH;
             for (let k = 0; k < totalCells; k++) {
               if (sb[k] > 0) { hasAuthenticShd = true; break; }
             }
-            buf = typeof map.softenShadowMap === "function"
-              ? new Uint8Array(map.softenShadowMap(sb, shdW, shdH))
-              : new Uint8Array(sb.subarray(0, totalCells));
+            // Authentic WC3 1.27b: upload raw 4x4 war3map.shd (0x00/0xFF) directly and let GPU GL_LINEAR
+            // hardware filter soften edges without double 5x5 blur shifting tree/cliff shadows.
+            shdBuf = new Uint8Array(sb.subarray(0, totalCells));
           }
         }
       } catch {
-        buf = null;
+        shdBuf = null;
       }
     }
-    if (!buf) {
-      buf = new Uint8Array(shdW * shdH);
+    if (!shdBuf) {
+      shdBuf = new Uint8Array(shdW * shdH);
     }
     map._w3sHasAuthenticShd = hasAuthenticShd;
+    map._w3sShadowBaseBuf = new Uint8Array(shdBuf);
 
-    // Preserve pre-boundary shadow map so live Boundary brush erase restores original shadows
-    map._w3sShadowBaseBuf = new Uint8Array(buf);
-
-    if (map.corners) {
-      const cols = map.columns | 0;
-      const rows = map.rows | 0;
-      for (let y = 0; y < rows; y++) {
-        const row0 = map.corners[y];
-        const row1 = map.corners[y + 1];
-        if (!row0 || !row1) continue;
-        for (let x = 0; x < cols; x++) {
-          const c00 = row0[x], c10 = row0[x + 1], c01 = row1[x], c11 = row1[x + 1];
-          const b00 = c00 && (c00.boundary || c00.mapEdge);
-          const b10 = c10 && (c10.boundary || c10.mapEdge);
-          const b01 = c01 && (c01.boundary || c01.mapEdge);
-          const b11 = c11 && (c11.boundary || c11.mapEdge);
-          if (!b00 && !b10 && !b01 && !b11) continue;
-
-          for (let sy = 0; sy < 4; sy++) {
-            const fy = sy >= 2;
-            for (let sx = 0; sx < 4; sx++) {
-              const fx = sx >= 2;
-              const cornerFlag = fy ? (fx ? b11 : b01) : (fx ? b10 : b00);
-              if (cornerFlag && buf[(y * 4 + sy) * shdW + (x * 4 + sx)] < 228) {
-                buf[(y * 4 + sy) * shdW + (x * 4 + sx)] = 228;
-              }
-            }
-          }
-        }
-      }
+    // Pack LUMINANCE_ALPHA (2 bytes/subcell):
+    //   [2*i + 0] = pure Boundary / mapEdge mask (0..255 -> rendered pure black 0.0 like WE 1.27b)
+    //   [2*i + 1] = pure war3map.shd shadow value (0..255 -> rendered ~50% shadow darkening)
+    const packed = new Uint8Array(shdW * shdH * 2);
+    for (let i = 0, n = shdW * shdH; i < n; i++) {
+      packed[i * 2 + 1] = shdBuf[i];
     }
-
-    map._w3sShadowWorkBuf = buf;
-    return buf;
+    map._w3sShadowWorkBuf = packed;
+    refreshBoundaryOnShadowWorkBuf(map, 0, (map.columns | 0) - 1, 0, (map.rows | 0) - 1);
+    return packed;
   }
 
   function uploadShadowWorkBuf(map) {
@@ -828,16 +821,18 @@ vec3 applyW3MdxFog(vec3 rgb) {
     const shdW = (map.columns | 0) * 4;
     const shdH = (map.rows | 0) * 4;
     if (shdW <= 0 || shdH <= 0) return;
+    if (map._w3sShadowWorkBuf.length !== shdW * shdH * 2) return;
     if (!map.shadowMap) {
       map.shadowMap = gl.createTexture();
     }
     gl.bindTexture(gl.TEXTURE_2D, map.shadowMap);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.ALPHA, shdW, shdH, 0, gl.ALPHA, gl.UNSIGNED_BYTE, map._w3sShadowWorkBuf);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE_ALPHA, shdW, shdH, 0, gl.LUMINANCE_ALPHA, gl.UNSIGNED_BYTE, map._w3sShadowWorkBuf);
     map.hasStaticShadowMap = true;
   }
 
@@ -847,12 +842,11 @@ vec3 applyW3MdxFog(vec3 rgb) {
     const rows = map.rows | 0;
     const shdW = cols * 4;
     const shdH = rows * 4;
-    if (!map._w3sShadowWorkBuf || map._w3sShadowWorkBuf.length !== shdW * shdH) {
+    if (!map._w3sShadowWorkBuf || map._w3sShadowWorkBuf.length !== shdW * shdH * 2) {
       ensureLiveShadowWorkBuf(map);
       return true;
     }
-    const buf = map._w3sShadowWorkBuf;
-    const base = map._w3sShadowBaseBuf;
+    const packed = map._w3sShadowWorkBuf;
     const x0 = Math.max(0, Number.isFinite(minX) ? (Math.floor(minX) - 1) : 0);
     const x1 = Math.min(cols - 1, Number.isFinite(maxX) ? Math.ceil(maxX) : (cols - 1));
     const y0 = Math.max(0, Number.isFinite(minY) ? (Math.floor(minY) - 1) : 0);
@@ -864,18 +858,20 @@ vec3 applyW3MdxFog(vec3 rgb) {
       if (!row0 || !row1) continue;
       for (let x = x0; x <= x1; x++) {
         const c00 = row0[x], c10 = row0[x + 1], c01 = row1[x], c11 = row1[x + 1];
-        const b00 = !!(c00 && (c00.boundary || c00.mapEdge));
-        const b10 = !!(c10 && (c10.boundary || c10.mapEdge));
-        const b01 = !!(c01 && (c01.boundary || c01.mapEdge));
-        const b11 = !!(c11 && (c11.boundary || c11.mapEdge));
+        const b00 = (c00 && (c00.boundary || c00.mapEdge)) ? 1 : 0;
+        const b10 = (c10 && (c10.boundary || c10.mapEdge)) ? 1 : 0;
+        const b01 = (c01 && (c01.boundary || c01.mapEdge)) ? 1 : 0;
+        const b11 = (c11 && (c11.boundary || c11.mapEdge)) ? 1 : 0;
         for (let sy = 0; sy < 4; sy++) {
-          const fy = sy >= 2;
+          const ty = (sy + 0.5) * 0.25;
           for (let sx = 0; sx < 4; sx++) {
-            const fx = sx >= 2;
+            const tx = (sx + 0.5) * 0.25;
             const idx = (y * 4 + sy) * shdW + (x * 4 + sx);
-            const baseVal = base ? base[idx] : 0;
-            const cornerFlag = fy ? (fx ? b11 : b01) : (fx ? b10 : b00);
-            buf[idx] = cornerFlag ? Math.max(baseVal, 228) : baseVal;
+            // Smooth bilinear vertex-like boundary weight matching WC3 per-corner black boundary fade
+            const bBottom = b00 * (1 - tx) + b10 * tx;
+            const bTop = b01 * (1 - tx) + b11 * tx;
+            const bVal = bBottom * (1 - ty) + bTop * ty;
+            packed[idx * 2] = Math.round(bVal * 255);
           }
         }
       }
@@ -1298,8 +1294,10 @@ void main() {
   }
 
   vec3 lighting = computeW3Lighting(v_normal);
-  float shadow = texture2D(u_shadowMap, clamp(v_mapUv, 0.0, 1.0)).a * u_shadowStrength;
-  vec3 lit = colorRgb * lighting * mix(vec3(1.0), vec3(0.60, 0.63, 0.70), shadow);
+  vec4 shSample = texture2D(u_shadowMap, clamp(v_mapUv, 0.0, 1.0));
+  float boundaryMask = shSample.r;
+  float shadow = shSample.a * u_shadowStrength;
+  vec3 lit = colorRgb * lighting * mix(vec3(1.0), vec3(0.50), shadow) * (1.0 - boundaryMask);
 
   gl_FragColor = vec4(applyW3Fog(lit), coverage);
 }
@@ -1396,14 +1394,16 @@ void main() {
 
   vec3 tint = mix(vec3(1.0), tex.rgb * 1.15, 0.58) * wColor.rgb;
   vec3 finalRgb = mix(tint, max(tint, tex.rgb * 0.90), rippleFoam * 0.30);
-  float shadow = texture2D(u_shadowMap, clamp(v_mapUv, 0.0, 1.0)).a;
+  vec4 shSample = texture2D(u_shadowMap, clamp(v_mapUv, 0.0, 1.0));
+  float boundaryMask = shSample.r;
+  float shadow = shSample.a;
   float alpha = clamp(wColor.a * mix(0.65, 1.0, tex.a) * shoreFade, 0.0, 0.92);
 
   if (alpha < 0.01) {
     discard;
   }
 
-  vec3 shaded = finalRgb * u_waterLightTint * mix(vec3(1.0), vec3(0.66, 0.70, 0.76), shadow * 0.75);
+  vec3 shaded = finalRgb * u_waterLightTint * mix(vec3(1.0), vec3(0.58, 0.62, 0.68), shadow * 0.75) * (1.0 - boundaryMask);
   gl_FragColor = vec4(applyW3Fog(shaded), alpha);
 }
 `;
@@ -1513,8 +1513,10 @@ void main() {
   vec4 color = sampleCliff(v_texture, v_uv);
 
   vec3 lighting = computeW3CliffLighting(v_normal);
-  float shadow = texture2D(u_shadowMap, clamp(v_mapUv, 0.0, 1.0)).a * u_shadowStrength;
-  vec3 lit = color.rgb * lighting * mix(vec3(1.0), vec3(0.60, 0.63, 0.70), shadow);
+  vec4 shSample = texture2D(u_shadowMap, clamp(v_mapUv, 0.0, 1.0));
+  float boundaryMask = shSample.r;
+  float shadow = shSample.a * u_shadowStrength;
+  vec3 lit = color.rgb * lighting * mix(vec3(1.0), vec3(0.50), shadow) * (1.0 - boundaryMask);
 
   gl_FragColor = vec4(applyW3Fog(lit), color.a);
 }
@@ -1574,8 +1576,10 @@ void main() {
   if (u_additive > 0.5) {
     gl_FragColor = tex;
   } else {
-    float shadow = texture2D(u_shadowMap, clamp(v_mapUv, 0.0, 1.0)).a;
-    vec3 lit = tex.rgb * u_splatLightTint * mix(vec3(1.0), vec3(0.60, 0.63, 0.70), shadow);
+    vec4 shSample = texture2D(u_shadowMap, clamp(v_mapUv, 0.0, 1.0));
+    float boundaryMask = shSample.r;
+    float shadow = shSample.a;
+    vec3 lit = tex.rgb * u_splatLightTint * mix(vec3(1.0), vec3(0.50), shadow) * (1.0 - boundaryMask);
     gl_FragColor = vec4(applyW3Fog(lit), tex.a);
   }
 }
@@ -2725,6 +2729,21 @@ void main() {
     return 0;
   };
 
+  proto.cliffUpperIndex = function (cliffIndex) {
+    if (!this.cliffTilesets || this.cliffTilesets.length === 0) return 0;
+    const idx = cliffIndex >= 0 && cliffIndex < this.cliffTilesets.length ? cliffIndex : 0;
+    const cliffRow = this.cliffTilesets[idx] || this.cliffTilesets[0];
+    if (!cliffRow) return 0;
+    const upperTile = cliffRow.string("upperTile");
+    if (upperTile && upperTile !== "_" && upperTile !== "0") {
+      const tilesets = this.tilesets || [];
+      for (let i = 0; i < tilesets.length; i++) {
+        if (tilesets[i] && tilesets[i].string("tileID") === upperTile) return i;
+      }
+    }
+    return this.cliffGroundIndex(idx);
+  };
+
   proto.cornerTexture = function (x, y) {
     const c = this.corners;
     const cols = this.columns;
@@ -2742,7 +2761,15 @@ void main() {
               if (ct === 15 || !this.cliffTilesets || ct >= this.cliffTilesets.length) {
                 ct = Math.min(1, Math.max(0, (this.cliffTilesets ? this.cliffTilesets.length : 1) - 1));
               }
-              return this.cliffGroundIndex(ct);
+              // Authentic WC3 1.27b CliffTypes.slk rule: upper rim corners use upperTile when defined
+              // (e.g. Outland COrd: groundTile=Oaby for the abyss floor, upperTile=Osmb for the upper rim).
+              const minLayer = Math.min(
+                c[ty][tx].layerHeight,
+                c[ty][tx + 1].layerHeight,
+                c[ty + 1][tx].layerHeight,
+                c[ty + 1][tx + 1].layerHeight
+              );
+              return corner.layerHeight > minLayer ? this.cliffUpperIndex(ct) : this.cliffGroundIndex(ct);
             }
           }
         }
@@ -3873,7 +3900,7 @@ void main() {
     "shadowziggurat.blp": [13, 13, 2, 10]
   };
 
-  const BUILDING_SHADOW_DIM_CACHE = new Map();
+  const BUILDING_SHADOW_MASK_CACHE = new Map();
   const BUILDING_SHADOW_DIM_PENDING = new Set();
 
   function isDisabledShadowStr(val) {
@@ -3882,17 +3909,30 @@ void main() {
     return !s || s === "_" || s === "0" || /^none$/i.test(s);
   }
 
-  function extractRedPivotFromGlTexture(map, tex) {
+  function extractShadowMaskFromGlTexture(map, tex, fileKey) {
     const w = tex && tex.width | 0;
     const h = tex && tex.height | 0;
-    if (!w || !h || w > 64 || h > 64 || !tex.webglResource || !map || !map.viewer || !map.viewer.gl) {
-      return [w || 10, h || 10, -1, -1];
+    const fallbackSpec = fileKey ? WC3_SHADOW_SPECS[fileKey] : null;
+    if (!w || !h || w > 128 || h > 128 || !tex.webglResource || !map || !map.viewer || !map.viewer.gl) {
+      return null;
     }
     const gl = map.viewer.gl;
     let redX = -1, redY = -1;
+    const mask = new Uint8Array(w * h);
+    let anyMask = false;
     const prevFb = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+    const prevTex = gl.getParameter(gl.TEXTURE_BINDING_2D);
     const fb = gl.createFramebuffer();
     try {
+      // WebGL1 requires CLAMP_TO_EDGE + non-mipmapped filter on NPOT textures (e.g. 9x9, 13x13, 18x18)
+      // before attaching them to a framebuffer.
+      gl.bindTexture(gl.TEXTURE_2D, tex.webglResource);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      tex._w3sShadowTexConfigured = true;
+
       gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex.webglResource, 0);
       if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE) {
@@ -3901,20 +3941,41 @@ void main() {
         for (let y = 0; y < h; y++) {
           for (let x = 0; x < w; x++) {
             const off = (y * w + x) * 4;
-            if (pixels[off] > 150 && pixels[off + 1] < 60 && pixels[off + 2] < 60) {
+            const r = pixels[off];
+            const g = pixels[off + 1];
+            const b = pixels[off + 2];
+            const a = pixels[off + 3];
+            if (r > 150 && g < 60 && b < 60) {
               redX = x;
               redY = y;
+            }
+            // Authentic WC3 shadow BLP mask: black (0,0,0,255) and red pivot (255,0,0,255) are shadowed;
+            // transparent (a=0) or white pixels are lit.
+            const m = Math.round(a * (1 - Math.max(g, b) / 255));
+            if (m > 0) {
+              mask[y * w + x] = m;
+              anyMask = true;
             }
           }
         }
       }
     } catch {
-      // Fallback to centered if readPixels is unavailable
+      return null;
     } finally {
       gl.bindFramebuffer(gl.FRAMEBUFFER, prevFb);
+      gl.bindTexture(gl.TEXTURE_2D, prevTex);
       gl.deleteFramebuffer(fb);
     }
-    return [w, h, redX, redY];
+    if (redX < 0 || redY < 0) {
+      if (fallbackSpec && fallbackSpec[2] >= 0 && fallbackSpec[3] >= 0) {
+        redX = fallbackSpec[2];
+        redY = fallbackSpec[3];
+      } else {
+        redX = w >> 1;
+        redY = h >> 1;
+      }
+    }
+    return anyMask ? { w, h, redX, redY, mask } : null;
   }
 
   function emitAuthenticShadowDecal(map, texPath, cx, cy, w, h, alpha) {
@@ -3927,38 +3988,61 @@ void main() {
     }
   }
 
-  function emitBuildingOrDestructibleShadow(map, shadowName, bx, by, alpha) {
+  function stampBuildingOrDestructibleShadow(map, shadowName, bx, by) {
+    if (!map || !map._w3sShadowWorkBuf || !map.centerOffset || !map.columns || !map.rows) return false;
     const texPath = `ReplaceableTextures\\Shadows\\${shadowName}.blp`;
     const fileKey = `${shadowName}.blp`.toLowerCase();
-    let spec = WC3_SHADOW_SPECS[fileKey] || BUILDING_SHADOW_DIM_CACHE.get(fileKey);
+    let entry = BUILDING_SHADOW_MASK_CACHE.get(fileKey);
 
-    if (!spec) {
-      const existingBatch = map.shadowBatches && map.shadowBatches.get(texPath);
-      if (existingBatch && existingBatch.texture && existingBatch.texture.width > 0) {
-        spec = extractRedPivotFromGlTexture(map, existingBatch.texture);
-        BUILDING_SHADOW_DIM_CACHE.set(fileKey, spec);
-      }
-    }
-
-    if (spec) {
-      const [w, h, redX, redY] = spec;
-      const worldW = 32 * w;
-      const worldH = 32 * h;
-      const cx = bx + (redX >= 0 ? (0.5 * w - (redX + 0.5)) * 32 : 0);
-      const cy = by + (redY >= 0 ? (redY + 0.5 - 0.5 * h) * 32 : 0);
-      emitAuthenticShadowDecal(map, texPath, cx, cy, worldW, worldH, alpha);
-    } else if (!BUILDING_SHADOW_DIM_PENDING.has(fileKey) && typeof map.load === "function") {
+    if (entry === undefined && !BUILDING_SHADOW_DIM_PENDING.has(fileKey) && typeof map.load === "function") {
       BUILDING_SHADOW_DIM_PENDING.add(fileKey);
       map.load(texPath).then((tex) => {
         BUILDING_SHADOW_DIM_PENDING.delete(fileKey);
-        if (tex && tex.width > 0 && tex.height > 0) {
-          BUILDING_SHADOW_DIM_CACHE.set(fileKey, extractRedPivotFromGlTexture(map, tex));
+        const extracted = (tex && tex.width > 0 && tex.height > 0)
+          ? extractShadowMaskFromGlTexture(map, tex, fileKey)
+          : null;
+        BUILDING_SHADOW_MASK_CACHE.set(fileKey, extracted || null);
+        if (extracted) {
           scheduleRebuildShadowDecals(map);
         }
       }).catch(() => {
         BUILDING_SHADOW_DIM_PENDING.delete(fileKey);
+        BUILDING_SHADOW_MASK_CACHE.set(fileKey, null);
       });
+      return false;
     }
+
+    if (!entry || !entry.mask) return false;
+
+    // Authentic Warcraft III 1.27b: building & destructible shadow BLPs are 1-pixel-per-32-unit subcell
+    // masks stamped directly into the live 4x4 war3map.shd grid via MAX (never double-darkening overlaps).
+    // BLP row 0 is North (+Y) and red pivot (redX, redY) aligns to the entity's subcell.
+    const shdW = (map.columns | 0) * 4;
+    const shdH = (map.rows | 0) * 4;
+    const packed = map._w3sShadowWorkBuf;
+    const baseSx = Math.floor((bx - map.centerOffset[0]) / 32);
+    const baseSy = Math.floor((by - map.centerOffset[1]) / 32);
+    const { w, h, redX, redY, mask } = entry;
+    let changed = false;
+
+    for (let py = 0; py < h; py++) {
+      const sy = baseSy + (redY - py);
+      if (sy < 0 || sy >= shdH) continue;
+      const rowDst = sy * shdW;
+      const rowSrc = py * w;
+      for (let px = 0; px < w; px++) {
+        const mv = mask[rowSrc + px];
+        if (mv === 0) continue;
+        const sx = baseSx + (px - redX);
+        if (sx < 0 || sx >= shdW) continue;
+        const off = (rowDst + sx) * 2 + 1;
+        if (mv > packed[off]) {
+          packed[off] = mv;
+          changed = true;
+        }
+      }
+    }
+    return changed;
   }
 
   function scheduleRebuildShadowDecals(map) {
@@ -3992,10 +4076,18 @@ void main() {
           const sb = shdFile.bytes();
           if (sb && isSimulatedW3sShd(map, sb, shdW, shdH)) {
             map._w3sShadowWorkBuf = null;
-            ensureLiveShadowWorkBuf(map);
-            uploadShadowWorkBuf(map);
           }
         } catch {}
+      }
+    }
+
+    // Reset live shadow channel from pure static war3map.shd base (cliffs + static doodads) before
+    // stamping authentic runtime building & destructible shadow BLP masks onto the same 32x32 subcell grid.
+    const packed = ensureLiveShadowWorkBuf(map);
+    if (packed && map._w3sShadowBaseBuf) {
+      const base = map._w3sShadowBaseBuf;
+      for (let i = 0, n = base.length; i < n; i++) {
+        packed[i * 2 + 1] = base[i];
       }
     }
 
@@ -4027,11 +4119,9 @@ void main() {
           : "";
 
         if (!isDisabledShadowStr(bldgSh)) {
-          // Authentic World Editor behavior: baked war3map.shd already holds static building shadows;
-          // only emit official BLP building shadow when war3map.shd is absent/empty or building was moved/placed live.
-          if (!map._w3sHasAuthenticShd || u._w3sLiveShadowDirty) {
-            emitBuildingOrDestructibleShadow(map, bldgSh, u.dooUnit.location[0], u.dooUnit.location[1], 0.48);
-          }
+          // Authentic WC3 1.27b: war3map.shd never bakes buildings; always stamp their official
+          // buildingShadow BLP directly onto the live 32x32 shadow map (idempotent via MAX).
+          stampBuildingOrDestructibleShadow(map, bldgSh, u.dooUnit.location[0], u.dooUnit.location[1]);
         } else if (!isDisabledShadowStr(unitSh)) {
           const rawW = (ov && typeof (ov.ShadowW ?? ov.shadowW) === "number" && (ov.ShadowW ?? ov.shadowW) > 0)
             ? (ov.ShadowW ?? ov.shadowW)
@@ -4051,7 +4141,7 @@ void main() {
           const sy = rawY * a;
           const cx = u.dooUnit.location[0] + 0.5 * w - sx;
           const cy = u.dooUnit.location[1] + 0.5 * h - sy;
-          emitAuthenticShadowDecal(map, `ReplaceableTextures\\Shadows\\${unitSh}.blp`, cx, cy, w, h, 0.58);
+          emitAuthenticShadowDecal(map, `ReplaceableTextures\\Shadows\\${unitSh}.blp`, cx, cy, w, h, 0.50);
         }
       }
     }
@@ -4068,9 +4158,16 @@ void main() {
         if (!isDest) continue;
         const sh = ov ? String(ov.ShadowTex ?? ov.shadowTex ?? "") : readSlkStr(t, "shadow");
         if (isDisabledShadowStr(sh) || sh === "1") continue;
-        if (!map._w3sHasAuthenticShd || d._w3sLiveShadowDirty) {
-          emitBuildingOrDestructibleShadow(map, sh, d.dooDoodad.location[0], d.dooDoodad.location[1], 0.48);
-        }
+        // Authentic WC3 1.27b: war3map.shd never bakes destructibles/trees; always stamp their official
+        // DestructableData.slk shadow BLP (e.g. BuildingShadowSmall.blp) onto the live 32x32 shadow map.
+        stampBuildingOrDestructibleShadow(map, sh, d.dooDoodad.location[0], d.dooDoodad.location[1]);
+      }
+    }
+
+    if (packed) {
+      uploadShadowWorkBuf(map);
+      if (typeof window._w3sPulseRender === "function") {
+        window._w3sPulseRender(10);
       }
     }
   }
@@ -4592,10 +4689,9 @@ void main() {
     const isDest = !!(ov ? (ov.IsDestructible ?? ov.isDestructible) : (row && readSlkStr(row, "destructableid")));
     const ovScale = ov && (ov.ModelScale ?? ov.modelScale);
     const baseScale = (typeof ovScale === "number" && ovScale > 0) ? ovScale : 1;
-    const ovMoveH = ov && (ov.MoveHeight ?? ov.moveHeight);
-    const flyH = (typeof ovMoveH === "number" && Number.isFinite(ovMoveH))
-      ? ovMoveH
-      : ((row && readSlkNum(row, "flyH")) || 0);
+    // Authentic WC3 1.27b: DestructableData.slk "flyH" (e.g. OTtw/LTlt/ATtr = 100) is the
+    // flying-unit fly-over clearance height, NOT a Z elevation for the tree/destructible model.
+    // Doodads & destructibles always sit at exact war3map.doo location[2].
     const ovSel = ov && (ov.SelectionScale ?? ov.selectionScale);
     const rawSel = (typeof ovSel === "number" && ovSel > 0)
       ? ovSel
@@ -4609,7 +4705,7 @@ void main() {
     const sz = (doodadObj.dooDoodad.scale[2] || 1) * baseScale;
     if (doodadObj.instance) {
       if (typeof doodadObj.instance.setLocation === "function") {
-        doodadObj.instance.setLocation([loc[0], loc[1], (loc[2] || 0) + flyH]);
+        doodadObj.instance.setLocation([loc[0], loc[1], loc[2] || 0]);
       }
       const maxPitch = readDoodadTiltParam(ov, row, "maxPitch");
       const maxRoll = readDoodadTiltParam(ov, row, "maxRoll");
@@ -6417,9 +6513,10 @@ void main() {
     initTerrainCullerForMap(this);
     syncGroundHeightMapWithRaw(this);
     initCameraHeightFieldForMap(this);
-    // Block O2: refresh live Boundary/Unplayable Area mask & shoreline waves after W3E reload
+    // Block O2: refresh live Boundary/Unplayable Area mask, stamped building/tree shadows & shoreline waves after W3E reload
     this._w3sShadowWorkBuf = null;
     applyBoundaryToShadowMap(this);
+    scheduleRebuildShadowDecals(this);
     refreshShorelineInstances(this);
     return res;
   };
@@ -6464,12 +6561,22 @@ void main() {
   }
 
   const origUpdate = proto.update;
-  proto.update = function () {
+  proto.update = function (dtMs) {
     const curOverrides = (this.viewer && this.viewer._w3sObjectOverrides) || window._w3sObjectOverrides || null;
     if (this._w3sLastAnimOverridesRef !== curOverrides) {
       this.applyLiveObjectOverrides(curOverrides);
     }
+    const safeDtMs = (typeof dtMs === "number" && Number.isFinite(dtMs) && dtMs > 0)
+      ? Math.min(100, dtMs)
+      : ((this.viewer && Number.isFinite(this.viewer._w3sLastDtSec)) ? (this.viewer._w3sLastDtSec * 1000) : (1000 / 60));
+    const dtSec = safeDtMs / 1000;
+    const prevWaterIdx = this.waterIndex;
     origUpdate.apply(this, arguments);
+    if (this.anyReady && this.waterTextures && this.waterTextures.length > 0 && typeof prevWaterIdx === "number") {
+      const dtRatio = safeDtMs / (1000 / 60);
+      const nextIdx = (prevWaterIdx + (this.waterIncreasePerFrame || 0) * dtRatio) % this.waterTextures.length;
+      this.waterIndex = nextIdx < 0 ? nextIdx + this.waterTextures.length : nextIdx;
+    }
     if (this.anyReady) {
       if (this._w3sSkyDome && this._w3sSkyDome.active && this.worldScene && this.worldScene.camera) {
         this._w3sSkyDome.follow(this.worldScene.camera);
@@ -6478,15 +6585,12 @@ void main() {
         updateShorelineVisibility(this);
       }
       if (this._w3sWeather3D && this._w3sShowWeather !== false) {
-        const dtSec = (this.viewer && Number.isFinite(this.viewer._w3sLastDtSec))
-          ? this.viewer._w3sLastDtSec
-          : (1 / 60);
         this.updateWeather3D(dtSec);
       }
     }
     if (this.anyReady && this._waterUvOffset && this._waterScrollRate) {
-      this._waterUvOffset[0] = (this._waterUvOffset[0] + this._waterScrollRate[0] * (1 / 60)) % 1.0;
-      this._waterUvOffset[1] = (this._waterUvOffset[1] + this._waterScrollRate[1] * (1 / 60)) % 1.0;
+      this._waterUvOffset[0] = (this._waterUvOffset[0] + this._waterScrollRate[0] * dtSec) % 1.0;
+      this._waterUvOffset[1] = (this._waterUvOffset[1] + this._waterScrollRate[1] * dtSec) % 1.0;
     }
   };
 
@@ -7668,15 +7772,16 @@ void main() {
     for (let i = 0; i < expected; i++) {
       if (shdBytes[i] > 0) { anyShadow = true; break; }
     }
-    const softened = typeof this.softenShadowMap === "function"
-      ? new Uint8Array(this.softenShadowMap(shdBytes, shdW, shdH))
-      : new Uint8Array(shdBytes.subarray(0, expected));
-
+    const rawShd = new Uint8Array(shdBytes.subarray(0, expected));
     this._w3sHasAuthenticShd = anyShadow;
     this.hasStaticShadowMap = anyShadow;
-    this._w3sShadowBaseBuf = new Uint8Array(softened);
-    this._w3sShadowWorkBuf = new Uint8Array(softened);
-    applyBoundaryToShadowMap(this);
+    this._w3sShadowBaseBuf = new Uint8Array(rawShd);
+    const packed = new Uint8Array(expected * 2);
+    for (let i = 0; i < expected; i++) {
+      packed[i * 2 + 1] = rawShd[i];
+    }
+    this._w3sShadowWorkBuf = packed;
+    applyBoundaryToShadowMap(this, 0, (this.columns | 0) - 1, 0, (this.rows | 0) - 1);
     rebuildDynamicUnitShadowDecals(this);
     if (typeof window._w3sPulseRender === "function") {
       window._w3sPulseRender(20);
