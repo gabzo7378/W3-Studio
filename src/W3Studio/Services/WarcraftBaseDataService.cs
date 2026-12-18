@@ -100,6 +100,13 @@ public class WarcraftBaseDataService
 
     public IReadOnlyDictionary<string, BaseObjectMetadata> AllBaseObjects => _allObjects;
     public IReadOnlyDictionary<string, FieldMetaDefinition> FieldCatalog => _fieldCatalog;
+
+    public FieldMetaDefinition? GetFieldMeta(string? fieldId)
+    {
+        if (string.IsNullOrWhiteSpace(fieldId))
+            return null;
+        return _fieldCatalog.TryGetValue(fieldId.Trim(), out var def) ? def : null;
+    }
     public IReadOnlyList<TerrainTileDefinition> TerrainTileCatalog => _terrainTileCatalog;
     public IReadOnlyList<CliffTileDefinition> CliffTileCatalog => _cliffTileCatalog;
     public bool IsLoaded { get; private set; }
@@ -990,8 +997,9 @@ public class WarcraftBaseDataService
             if (!string.IsNullOrEmpty(weGameStringsContent))
                 ParseWorldEditStrings(weGameStringsContent);
 
-            // 2. Cargar los *MetaData.slk oficiales de Warcraft III 1.27b para tener el 100% de los campos
+            // 2. Cargar los *MetaData.slk oficiales de Warcraft III 1.27b para tener el 100% de los campos y minVal/maxVal
             ParseObjectMetaSlk(archives, @"Units\UnitMetaData.slk", W3ObjectCategory.Units);
+            ParseObjectMetaSlk(archives, @"Units\ItemMetaData.slk", W3ObjectCategory.Items);
             ParseObjectMetaSlk(archives, @"Units\AbilityMetaData.slk", W3ObjectCategory.Abilities);
             ParseObjectMetaSlk(archives, @"Units\AbilityBuffMetaData.slk", W3ObjectCategory.Buffs);
             ParseObjectMetaSlk(archives, @"Units\DestructableMetaData.slk", W3ObjectCategory.Destructables);
@@ -1224,6 +1232,7 @@ public class WarcraftBaseDataService
                     existing.UseBuilding = useBuildingStr == "1";
                     existing.UseItem = useItemStr == "1";
                 }
+                ApplySlkMinMaxLimits(existing, mappedType, minValStr, maxValStr);
             }
             else
             {
@@ -1244,21 +1253,12 @@ public class WarcraftBaseDataService
                     UseUnit = defaultCategory != W3ObjectCategory.Units || useUnitStr == "1",
                     UseHero = defaultCategory != W3ObjectCategory.Units || useHeroStr == "1",
                     UseBuilding = defaultCategory != W3ObjectCategory.Units || useBuildingStr == "1",
-                    UseItem = useItemStr == "1",
+                    UseItem = defaultCategory == W3ObjectCategory.Items || useItemStr == "1",
                     UseSpecific = useSpecStr,
                     NotSpecific = notSpecStr
                 };
 
-                if (mappedType == ObjectDataType.Int)
-                {
-                    if (int.TryParse(minValStr, NumberStyles.Any, CultureInfo.InvariantCulture, out var minI)) def.MinInt = minI;
-                    if (int.TryParse(maxValStr, NumberStyles.Any, CultureInfo.InvariantCulture, out var maxI) && maxI > minI) def.MaxInt = maxI;
-                }
-                else if (mappedType is ObjectDataType.Real or ObjectDataType.Unreal)
-                {
-                    if (double.TryParse(minValStr, NumberStyles.Any, CultureInfo.InvariantCulture, out var minR)) def.MinReal = minR;
-                    if (double.TryParse(maxValStr, NumberStyles.Any, CultureInfo.InvariantCulture, out var maxR) && maxR > minR) def.MaxReal = maxR;
-                }
+                ApplySlkMinMaxLimits(def, mappedType, minValStr, maxValStr);
 
                 _fieldCatalog[fieldId] = def;
                 if (_categoryFieldOrder.TryGetValue(targetCat, out var orderList) && !orderList.Contains(fieldId, StringComparer.OrdinalIgnoreCase))
@@ -1266,6 +1266,25 @@ public class WarcraftBaseDataService
                     orderList.Add(fieldId);
                 }
             }
+        }
+    }
+
+    private static void ApplySlkMinMaxLimits(FieldMetaDefinition def, ObjectDataType mappedType, string minValStr, string maxValStr)
+    {
+        if (mappedType == ObjectDataType.Int)
+        {
+            bool hasMin = int.TryParse(minValStr, NumberStyles.Any, CultureInfo.InvariantCulture, out var minI);
+            bool hasMax = int.TryParse(maxValStr, NumberStyles.Any, CultureInfo.InvariantCulture, out var maxI);
+            if (hasMin) def.MinInt = minI;
+            if (hasMax && (!hasMin || maxI >= minI)) def.MaxInt = maxI;
+        }
+        else if (mappedType is ObjectDataType.Real or ObjectDataType.Unreal)
+        {
+            bool hasMin = double.TryParse(minValStr, NumberStyles.Any, CultureInfo.InvariantCulture, out var minR);
+            bool hasMax = double.TryParse(maxValStr, NumberStyles.Any, CultureInfo.InvariantCulture, out var maxR);
+            if (hasMin) def.MinReal = minR;
+            else if (mappedType == ObjectDataType.Unreal && !def.MinReal.HasValue) def.MinReal = 0.0;
+            if (hasMax && (!hasMin || maxR >= minR)) def.MaxReal = maxR;
         }
     }
 

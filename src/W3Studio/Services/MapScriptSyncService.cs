@@ -42,6 +42,9 @@ public static class MapScriptSyncService
         script = ReplaceJassFunction(script, "InitCustomPlayerSlots", BuildInitCustomPlayerSlots(info));
         script = ReplaceJassFunction(script, "InitCustomTeams", BuildInitCustomTeams(info), insertBeforeFunction: "config");
         script = ReplaceJassFunction(script, "config", BuildConfigFunction(info, script));
+        script = SyncCameraBoundsInMain(script, info);
+        script = SyncTechAndUpgradesInJass(script, info, project);
+        script = SyncRandomGroupsInJass(script, info);
         project.RawMapScript = script;
 
         var root = project.AllTriggerNodes.FirstOrDefault(n => n.Kind == TriggerNodeKind.RootScript);
@@ -108,6 +111,54 @@ public static class MapScriptSyncService
             ud.CustomPlayerColorId = pu.CustomPlayerColorId;
             ud.WaygateDestinationRegionId = pu.WaygateDestinationRegionId;
             ud.MapItemTableId = pu.ItemTablePointer;
+            ud.InventoryData.Clear();
+            foreach (var inv in pu.InventoryItems
+                         .Where(i => i.Slot >= 0 && i.Slot <= 5 && !string.IsNullOrWhiteSpace(i.ItemRawcode) && i.ItemRawcode.Trim().Length == 4)
+                         .OrderBy(i => i.Slot))
+            {
+                ud.InventoryData.Add(new InventoryItemData
+                {
+                    Slot = inv.Slot,
+                    ItemId = WarcraftBaseDataService.RawcodeToInt(inv.ItemRawcode.Trim())
+                });
+            }
+
+            if (pu.RandomDataMode == 0)
+            {
+                ud.RandomData = new RandomUnitAny
+                {
+                    Level = pu.RandomAnyLevel,
+                    Class = (ItemClass)pu.RandomAnyItemClass
+                };
+            }
+            else if (pu.RandomDataMode == 1)
+            {
+                ud.RandomData = new RandomUnitGlobalTable
+                {
+                    TableId = Math.Max(0, pu.RandomGlobalTableId),
+                    Column = Math.Max(0, pu.RandomGlobalTableColumn)
+                };
+            }
+            else if (pu.RandomDataMode == 2)
+            {
+                var custom = new RandomUnitCustomTable();
+                foreach (var ru in pu.RandomCustomUnits)
+                {
+                    if (string.IsNullOrWhiteSpace(ru.UnitRawcode) || ru.UnitRawcode.Trim().Length != 4)
+                        continue;
+                    custom.RandomUnits.Add(new RandomUnitTableUnit
+                    {
+                        UnitId = WarcraftBaseDataService.RawcodeToInt(ru.UnitRawcode.Trim()),
+                        Chance = Math.Clamp(ru.Chance, 0, 100)
+                    });
+                }
+                ud.RandomData = custom;
+            }
+            else
+            {
+                ud.RandomData = null;
+            }
+
             ud.ItemTableSets.Clear();
             foreach (var setList in pu.ItemDropSets)
             {
@@ -672,8 +723,17 @@ public static class MapScriptSyncService
             if (u.MP >= 0)
                 sb.AppendLine($"    call SetUnitState( u, UNIT_STATE_MANA, {u.MP} )");
 
-            if (u.TargetAcquisition >= 0f)
+            if (MathF.Abs(u.TargetAcquisition - (-2f)) < 0.01f)
+                sb.AppendLine("    call SetUnitAcquireRange( u, 200.0 )");
+            else if (u.TargetAcquisition >= 0f)
                 sb.AppendLine($"    call SetUnitAcquireRange( u, {Fmt(u.TargetAcquisition)} )");
+
+            foreach (var inv in u.InventoryItems
+                         .Where(i => i.Slot >= 0 && i.Slot <= 5 && !string.IsNullOrWhiteSpace(i.ItemRawcode) && i.ItemRawcode.Trim().Length == 4)
+                         .OrderBy(i => i.Slot))
+            {
+                sb.AppendLine($"    call UnitAddItemToSlotById( u, '{inv.ItemRawcode.Trim()}', {inv.Slot} )");
+            }
 
             if (u.WaygateDestinationRegionId >= 0)
             {
@@ -760,6 +820,202 @@ public static class MapScriptSyncService
         PlayerController.Neutral => "MAP_CONTROL_NEUTRAL",
         _ => "MAP_CONTROL_NONE"
     };
+
+    private static string SyncCameraBoundsInMain(string script, MapInfo info)
+    {
+        if (info.CameraBounds == null)
+            return script;
+
+        var cb = info.CameraBounds;
+        string replacement =
+            $"    call SetCameraBounds( {Fmt(cb.BottomLeft.X)} + GetCameraMargin(CAMERA_MARGIN_LEFT), {Fmt(cb.BottomLeft.Y)} + GetCameraMargin(CAMERA_MARGIN_BOTTOM), {Fmt(cb.TopRight.X)} - GetCameraMargin(CAMERA_MARGIN_RIGHT), {Fmt(cb.TopRight.Y)} - GetCameraMargin(CAMERA_MARGIN_TOP), {Fmt(cb.TopLeft.X)} + GetCameraMargin(CAMERA_MARGIN_LEFT), {Fmt(cb.TopLeft.Y)} - GetCameraMargin(CAMERA_MARGIN_TOP), {Fmt(cb.BottomRight.X)} - GetCameraMargin(CAMERA_MARGIN_RIGHT), {Fmt(cb.BottomRight.Y)} + GetCameraMargin(CAMERA_MARGIN_BOTTOM) )";
+
+        var m = Regex.Match(script, @"(?m)^[ \t]*call[ \t]+SetCameraBounds\([^\r\n]*\)");
+        if (m.Success)
+            return script.Substring(0, m.Index) + replacement + script.Substring(m.Index + m.Length);
+
+        return script;
+    }
+
+    private static string SyncTechAndUpgradesInJass(string script, MapInfo info, MapProject project)
+    {
+        bool hasTech = info.TechData.Count > 0;
+        bool hasUpgrades = info.UpgradeData.Count > 0;
+        if (!hasTech && !hasUpgrades)
+            return script;
+
+        var abilityRawcodes = new HashSet<string>(
+            project.Objects.Where(o => o.Category == W3ObjectCategory.Abilities).Select(o => o.Rawcode),
+            StringComparer.OrdinalIgnoreCase);
+
+        var sb = new StringBuilder();
+        sb.AppendLine("function InitTechTree takes nothing returns nothing");
+
+        foreach (var td in info.TechData)
+        {
+            string raw = WarcraftBaseDataService.IntToRawcode(td.Id);
+            if (string.IsNullOrWhiteSpace(raw) || raw.Length != 4)
+                continue;
+            bool isAbility = abilityRawcodes.Contains(raw) || (raw[0] == 'A' && !char.IsLower(raw[0]));
+            for (int pid = 0; pid < 12; pid++)
+            {
+                if (!td.Players[pid]) continue;
+                if (isAbility)
+                    sb.AppendLine($"    call SetPlayerAbilityAvailable( Player({pid}), '{raw}', false )");
+                else
+                    sb.AppendLine($"    call SetPlayerTechMaxAllowed( Player({pid}), '{raw}', 0 )");
+            }
+        }
+
+        foreach (var ud in info.UpgradeData)
+        {
+            string raw = WarcraftBaseDataService.IntToRawcode(ud.Id);
+            if (string.IsNullOrWhiteSpace(raw) || raw.Length != 4)
+                continue;
+            for (int pid = 0; pid < 12; pid++)
+            {
+                if (!ud.Players[pid]) continue;
+                if (ud.Availability == UpgradeAvailability.Unavailable)
+                {
+                    sb.AppendLine($"    call SetPlayerTechMaxAllowed( Player({pid}), '{raw}', 0 )");
+                }
+                else if (ud.Availability == UpgradeAvailability.Researched)
+                {
+                    int lvl = Math.Max(1, ud.Level + 1);
+                    sb.AppendLine($"    call SetPlayerTechResearched( Player({pid}), '{raw}', {lvl} )");
+                }
+                else if (ud.Level > 0)
+                {
+                    sb.AppendLine($"    call SetPlayerTechMaxAllowed( Player({pid}), '{raw}', {ud.Level} )");
+                }
+            }
+        }
+
+        sb.AppendLine("endfunction");
+
+        script = ReplaceJassFunction(script, "InitTechTree", sb.ToString(), insertBeforeFunction: "InitBlizzard");
+        script = EnsureMainCallsFunction(script, "InitTechTree", insertBeforeCall: "InitBlizzard");
+        return script;
+    }
+
+    private static string SyncRandomGroupsInJass(string script, MapInfo info)
+    {
+        if (info.RandomUnitTables == null || info.RandomUnitTables.Count == 0)
+            return script;
+
+        var declaredGlobals = ExtractDeclaredRandomGroupGlobals(script);
+        var missingDecls = new List<string>();
+        foreach (var table in info.RandomUnitTables)
+        {
+            string varName = $"gg_rg_{table.Index:D3}";
+            if (declaredGlobals.Add(varName))
+                missingDecls.Add($"    integer array           {varName}");
+        }
+
+        if (missingDecls.Count > 0)
+        {
+            var mEnd = Regex.Match(script, @"(?m)^endglobals\b");
+            if (mEnd.Success)
+            {
+                string block = string.Join("\r\n", missingDecls) + "\r\n";
+                script = script.Insert(mEnd.Index, block);
+            }
+        }
+
+        var sb = new StringBuilder();
+        sb.AppendLine("function InitRandomGroups takes nothing returns nothing");
+        sb.AppendLine("    local integer curset");
+        sb.AppendLine();
+
+        foreach (var table in info.RandomUnitTables)
+        {
+            string varName = $"gg_rg_{table.Index:D3}";
+            sb.AppendLine($"    // Group {table.Index} - {table.Name}");
+            sb.AppendLine("    call RandomDistReset(  )");
+            var unitSets = table.UnitSets ?? new List<RandomUnitSet>();
+            var types = table.Types ?? new List<WidgetType>();
+            for (int si = 0; si < unitSets.Count; si++)
+            {
+                int chance = Math.Clamp(unitSets[si].Chance, 0, 100);
+                sb.AppendLine($"    call RandomDistAddItem( {si}, {chance} )");
+            }
+            sb.AppendLine("    set curset = RandomDistChoose(  )");
+
+            int colCount = Math.Max(1, types.Count);
+            if (unitSets.Count == 0)
+            {
+                for (int c = 0; c < colCount; c++)
+                    sb.AppendLine($"    set {varName}[{c}] = -1");
+            }
+            else
+            {
+                for (int si = 0; si < unitSets.Count; si++)
+                {
+                    sb.AppendLine(si == 0
+                        ? $"    if ( curset == {si} ) then"
+                        : $"    elseif ( curset == {si} ) then");
+
+                    var ids = unitSets[si].UnitIds ?? Array.Empty<int>();
+                    for (int c = 0; c < colCount; c++)
+                    {
+                        int id = c < ids.Length ? ids[c] : 0;
+                        string expr = id == 0 ? "-1" : $"'{WarcraftBaseDataService.IntToRawcode(id)}'";
+                        sb.AppendLine($"        set {varName}[{c}] = {expr}");
+                    }
+                }
+                sb.AppendLine("    else");
+                for (int c = 0; c < colCount; c++)
+                    sb.AppendLine($"        set {varName}[{c}] = -1");
+                sb.AppendLine("    endif");
+            }
+            sb.AppendLine();
+        }
+
+        sb.AppendLine("endfunction");
+
+        script = ReplaceJassFunction(script, "InitRandomGroups", sb.ToString(), insertBeforeFunction: "CreateAllUnits");
+        script = EnsureMainCallsFunction(script, "InitRandomGroups", insertBeforeCall: "CreateAllUnits");
+        return script;
+    }
+
+    private static HashSet<string> ExtractDeclaredRandomGroupGlobals(string script)
+    {
+        var set = new HashSet<string>(StringComparer.Ordinal);
+        var mGlobals = Regex.Match(script, @"(?ms)^globals\b([\s\S]*?)^endglobals\b");
+        if (!mGlobals.Success)
+            return set;
+
+        foreach (Match m in Regex.Matches(mGlobals.Groups[1].Value, @"\b(gg_rg_\d+)\b"))
+            set.Add(m.Groups[1].Value);
+
+        return set;
+    }
+
+    private static string EnsureMainCallsFunction(string script, string funcName, string insertBeforeCall)
+    {
+        var mainMatch = Regex.Match(script, @"(?ms)^[ \t]*function[ \t]+main[ \t]+takes[ \t]+nothing[ \t]+returns[ \t]+nothing[\s\S]*?^[ \t]*endfunction[ \t]*");
+        if (!mainMatch.Success)
+            return script;
+
+        string mainBody = mainMatch.Value;
+        if (Regex.IsMatch(mainBody, $@"\bcall[ \t]+{Regex.Escape(funcName)}\s*\("))
+            return script;
+
+        var anchor = Regex.Match(mainBody, $@"(?m)^[ \t]*call[ \t]+{Regex.Escape(insertBeforeCall)}\s*\(");
+        string callLine = $"    call {funcName}(  )\r\n";
+        string updatedMain;
+        if (anchor.Success)
+        {
+            updatedMain = mainBody.Insert(anchor.Index, callLine);
+        }
+        else
+        {
+            int endIdx = mainBody.LastIndexOf("endfunction", StringComparison.Ordinal);
+            updatedMain = endIdx >= 0 ? mainBody.Insert(endIdx, callLine) : mainBody;
+        }
+
+        return script.Substring(0, mainMatch.Index) + updatedMain + script.Substring(mainMatch.Index + mainMatch.Length);
+    }
 
     private static string Fmt(float v) => v.ToString("0.0##", CultureInfo.InvariantCulture);
 

@@ -77,10 +77,10 @@ public sealed class BlockCEWorkflowTests : IDisposable
         if (player0 != null)
             Assert.Equal(PlayerController.Computer, player0.Controller);
 
-        // 3. war3map.j config() must reflect Player(3) = MAP_CONTROL_USER and Player(0) = MAP_CONTROL_COMPUTER
-        Assert.Contains("SetPlayerController(Player(3), MAP_CONTROL_USER)", remappedProject.RawMapScript);
-        Assert.Contains("SetPlayerSlotState(Player(3), PLAYER_SLOT_STATE_PLAYING)", remappedProject.RawMapScript);
-        Assert.DoesNotContain("SetPlayerController(Player(0), MAP_CONTROL_USER)", remappedProject.RawMapScript);
+        // 3. war3map.j InitCustomPlayerSlots/config() must reflect Player(3) = MAP_CONTROL_USER with valid WC3 natives (never invalid SetPlayerSlotState)
+        Assert.Matches(@"SetPlayerController\s*\(\s*Player\s*\(\s*3\s*\)\s*,\s*MAP_CONTROL_USER\s*\)", remappedProject.RawMapScript);
+        Assert.DoesNotContain("SetPlayerSlotState", remappedProject.RawMapScript);
+        Assert.DoesNotMatch(@"SetPlayerController\s*\(\s*Player\s*\(\s*0\s*\)\s*,\s*MAP_CONTROL_USER\s*\)", remappedProject.RawMapScript);
     }
 
     [Fact]

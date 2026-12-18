@@ -117,7 +117,14 @@ public static class SoundEditorService
                 Channel = Math.Clamp((int)s.Channel, 0, 23),
                 MinDistance = s.MinDistance <= 0 || float.IsNaN(s.MinDistance) || s.MinDistance > 100000f ? 600f : s.MinDistance,
                 MaxDistance = s.MaxDistance <= 0 || float.IsNaN(s.MaxDistance) || s.MaxDistance > 100000f ? 3500f : s.MaxDistance,
-                DistanceCutoff = s.DistanceCutoff <= 0 || float.IsNaN(s.DistanceCutoff) || s.DistanceCutoff > 100000f ? 3000f : s.DistanceCutoff
+                DistanceCutoff = s.DistanceCutoff <= 0 || float.IsNaN(s.DistanceCutoff) || s.DistanceCutoff > 100000f ? 3000f : s.DistanceCutoff,
+                PitchVariance = float.IsFinite(s.PitchVariance) ? s.PitchVariance : 0f,
+                ConeAngleInside = float.IsFinite(s.ConeAngleInside) ? s.ConeAngleInside : 0f,
+                ConeAngleOutside = float.IsFinite(s.ConeAngleOutside) ? s.ConeAngleOutside : 0f,
+                ConeOutsideVolume = s.ConeOutsideVolume < 0 ? 127 : Math.Clamp(s.ConeOutsideVolume, 0, 127),
+                ConeOrientationX = float.IsFinite(s.ConeOrientation.X) ? s.ConeOrientation.X : 0f,
+                ConeOrientationY = float.IsFinite(s.ConeOrientation.Y) ? s.ConeOrientation.Y : 0f,
+                ConeOrientationZ = float.IsFinite(s.ConeOrientation.Z) ? s.ConeOrientation.Z : 0f
             });
         }
         return result;
@@ -144,16 +151,18 @@ public static class SoundEditorService
                 FadeOutRate = Math.Max(0, e.FadeOutRate),
                 Volume = Math.Clamp(e.Volume, 0, 127),
                 Pitch = Math.Clamp(e.Pitch, 0.1f, 4.0f),
-                PitchVariance = 0f,
+                PitchVariance = Math.Clamp(e.PitchVariance, 0f, 4f),
                 Priority = e.Priority,
                 Channel = e.IsMusic ? SoundChannel.Music : (SoundChannel)Math.Clamp(e.Channel, 0, 14),
                 MinDistance = e.Is3DSound ? Math.Max(0f, e.MinDistance) : 0f,
                 MaxDistance = e.Is3DSound ? Math.Max(100f, e.MaxDistance) : 10000f,
                 DistanceCutoff = e.Is3DSound ? Math.Max(100f, e.DistanceCutoff) : 3000f,
-                ConeAngleInside = 0f,
-                ConeAngleOutside = 0f,
-                ConeOutsideVolume = 127,
-                ConeOrientation = Vector3.Zero
+                ConeAngleInside = e.Is3DSound ? Math.Clamp(e.ConeAngleInside, 0f, 360f) : 0f,
+                ConeAngleOutside = e.Is3DSound ? Math.Clamp(e.ConeAngleOutside, 0f, 360f) : 0f,
+                ConeOutsideVolume = e.Is3DSound ? Math.Clamp(e.ConeOutsideVolume, 0, 127) : 127,
+                ConeOrientation = e.Is3DSound
+                    ? new Vector3(e.ConeOrientationX, e.ConeOrientationY, e.ConeOrientationZ)
+                    : Vector3.Zero
             };
             mapSounds.Sounds.Add(snd);
         }
@@ -224,8 +233,8 @@ public static class SoundEditorService
                 {
                     sb.AppendLine($"    call SetSoundDistances( {vName}, {s.MinDistance.ToString("0.0", CultureInfo.InvariantCulture)}, {s.MaxDistance.ToString("0.0", CultureInfo.InvariantCulture)} )");
                     sb.AppendLine($"    call SetSoundDistanceCutoff( {vName}, {s.DistanceCutoff.ToString("0.0", CultureInfo.InvariantCulture)} )");
-                    sb.AppendLine($"    call SetSoundConeAngles( {vName}, 0.0, 0.0, 127 )");
-                    sb.AppendLine($"    call SetSoundConeOrientation( {vName}, 0.0, 0.0, 0.0 )");
+                    sb.AppendLine($"    call SetSoundConeAngles( {vName}, {s.ConeAngleInside.ToString("0.0", CultureInfo.InvariantCulture)}, {s.ConeAngleOutside.ToString("0.0", CultureInfo.InvariantCulture)}, {Math.Clamp(s.ConeOutsideVolume, 0, 127)} )");
+                    sb.AppendLine($"    call SetSoundConeOrientation( {vName}, {s.ConeOrientationX.ToString("0.0", CultureInfo.InvariantCulture)}, {s.ConeOrientationY.ToString("0.0", CultureInfo.InvariantCulture)}, {s.ConeOrientationZ.ToString("0.0", CultureInfo.InvariantCulture)} )");
                 }
             }
         }
@@ -328,31 +337,13 @@ public static class SoundEditorService
             }
         }
 
-        string[] mpqFiles = { "War3Patch.mpq", "War3xlocal.mpq", "War3x.mpq", "War3.mpq" };
         if (!string.IsNullOrWhiteSpace(settings.Warcraft3Dir) && Directory.Exists(settings.Warcraft3Dir))
         {
-            foreach (var mpqName in mpqFiles)
+            using var mount = Wc3AssetMountService.OpenMount(settings.Warcraft3Dir);
+            foreach (var p in mount.EnumerateFiles())
             {
-                string fullPath = Path.Combine(settings.Warcraft3Dir, mpqName);
-                if (!File.Exists(fullPath)) continue;
-                try
-                {
-                    using var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-                    using var archive = MpqArchive.Open(fs, false);
-                    if (!archive.FileExists("(listfile)")) continue;
-                    using var lf = archive.OpenFile("(listfile)");
-                    using var sr = new StreamReader(lf);
-                    while (sr.ReadLine() is { } line)
-                    {
-                        string p = line.Trim();
-                        if (IsAudioPath(p) && seen.Add(p))
-                            items.Add(new AudioCatalogItem(p, p.EndsWith(".mp3", StringComparison.OrdinalIgnoreCase), IsFromMapImport: false));
-                    }
-                }
-                catch
-                {
-                    // Ignore locked or custom MPQ without listfile
-                }
+                if (IsAudioPath(p) && seen.Add(p))
+                    items.Add(new AudioCatalogItem(p, p.EndsWith(".mp3", StringComparison.OrdinalIgnoreCase), IsFromMapImport: false));
             }
         }
 
@@ -386,26 +377,126 @@ public static class SoundEditorService
 
         if (!string.IsNullOrWhiteSpace(settings.Warcraft3Dir) && Directory.Exists(settings.Warcraft3Dir))
         {
-            string[] mpqFiles = { "War3Patch.mpq", "War3xlocal.mpq", "War3x.mpq", "War3.mpq" };
-            foreach (var mpqName in mpqFiles)
+            using var mount = Wc3AssetMountService.OpenMount(settings.Warcraft3Dir);
+            return mount.ReadAllBytes(normalized);
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Resolves real Warcraft III 1.27b ambient audio MPQ paths from TerrainArt\Weather.slk (AmbientSound)
+    /// and Sound\AmbienceSounds.slk / Sound\EnvironmentSounds.slk using IWc3AssetMount.
+    /// </summary>
+    public static List<string> ResolveAmbientSoundPaths(string keyOrWeatherRawcode, IWc3AssetMount mount, MapProject? project = null)
+    {
+        var results = new List<string>();
+        if (string.IsNullOrWhiteSpace(keyOrWeatherRawcode) || mount == null)
+            return results;
+
+        string key = keyOrWeatherRawcode.Trim();
+
+        // 1. Direct match against map Sound variable (gg_snd_* or sound name from war3map.w3r AmbientSound)
+        if (project != null)
+        {
+            var mapSound = project.Sounds.FirstOrDefault(s =>
+                s.Name.Equals(key, StringComparison.OrdinalIgnoreCase) ||
+                s.Name.Equals("gg_snd_" + key, StringComparison.OrdinalIgnoreCase));
+            if (mapSound != null && !string.IsNullOrWhiteSpace(mapSound.FilePath))
             {
-                string fullPath = Path.Combine(settings.Warcraft3Dir, mpqName);
-                if (!File.Exists(fullPath)) continue;
-                try
-                {
-                    using var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-                    using var archive = MpqArchive.Open(fs, false);
-                    archive.AddFileNames(normalized);
-                    if (!archive.FileExists(normalized)) continue;
-                    using var s = archive.OpenFile(normalized);
-                    using var ms = new MemoryStream();
-                    s.CopyTo(ms);
-                    return ms.ToArray();
-                }
-                catch
-                {
-                    // Try next archive
-                }
+                results.Add(mapSound.FilePath.Replace('/', '\\'));
+                return results;
+            }
+        }
+
+        // 2. Look up Weather.slk AmbientSound column if key is a 4-char weather rawcode (e.g. RAlr, SNhs, RLhr)
+        string soundLabel = key;
+        if (key.Length == 4)
+        {
+            var weatherSlk = mount.ReadAllText(@"TerrainArt\Weather.slk");
+            if (!string.IsNullOrEmpty(weatherSlk))
+            {
+                var mapped = LookupSlkColumnValue(weatherSlk, key, "AmbientSound");
+                if (!string.IsNullOrWhiteSpace(mapped) && mapped != "-")
+                    soundLabel = mapped;
+            }
+        }
+
+        // 3. Look up soundLabel in official 1.27b UI\SoundInfo\AmbienceSounds.slk (and fallback paths)
+        foreach (var slkPath in new[] { @"UI\SoundInfo\AmbienceSounds.slk", @"UI\SoundInfo\AbilitySounds.slk", @"UI\SoundInfo\UISounds.slk" })
+        {
+            var slkText = mount.ReadAllText(slkPath);
+            if (string.IsNullOrEmpty(slkText))
+                continue;
+
+            var fileNames = LookupSlkColumnValue(slkText, soundLabel, "FileNames");
+            var dir = LookupSlkColumnValue(slkText, soundLabel, "DirectoryBase") ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(fileNames))
+                continue;
+
+            foreach (var fn in fileNames.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                string combined = string.IsNullOrWhiteSpace(dir)
+                    ? fn.Replace('/', '\\')
+                    : Path.Combine(dir.Replace('/', '\\'), fn.Replace('/', '\\'));
+                if (!results.Contains(combined, StringComparer.OrdinalIgnoreCase))
+                    results.Add(combined);
+            }
+            if (results.Count > 0)
+                return results;
+        }
+
+        return results;
+    }
+
+    private static string? LookupSlkColumnValue(string slkText, string rowKey, string targetColumn)
+    {
+        var grid = new Dictionary<int, Dictionary<int, string>>();
+        int curY = 0, curX = 0;
+
+        using var sr = new StringReader(slkText);
+        while (sr.ReadLine() is { } rawLine)
+        {
+            if (rawLine.Length < 2 || rawLine[0] != 'C' || rawLine[1] != ';')
+                continue;
+
+            string? val = null;
+            foreach (var part in rawLine.Split(';').Skip(1))
+            {
+                if (part.Length < 2) continue;
+                if (part[0] == 'Y' && int.TryParse(part.AsSpan(1), out int y)) curY = y;
+                else if (part[0] == 'X' && int.TryParse(part.AsSpan(1), out int x)) curX = x;
+                else if (part[0] == 'K') val = part.Substring(1).Trim().Trim('"');
+            }
+            if (val != null && curY > 0 && curX > 0)
+            {
+                if (!grid.TryGetValue(curY, out var row))
+                    grid[curY] = row = new Dictionary<int, string>();
+                row[curX] = val;
+            }
+        }
+
+        if (!grid.TryGetValue(1, out var headerRow))
+            return null;
+
+        int targetCol = -1;
+        foreach (var kv in headerRow)
+        {
+            if (kv.Value.Equals(targetColumn, StringComparison.OrdinalIgnoreCase))
+            {
+                targetCol = kv.Key;
+                break;
+            }
+        }
+        if (targetCol < 0)
+            return null;
+
+        foreach (var rowKvp in grid)
+        {
+            if (rowKvp.Key == 1) continue;
+            if (rowKvp.Value.TryGetValue(1, out var id) && id.Equals(rowKey, StringComparison.OrdinalIgnoreCase))
+            {
+                return rowKvp.Value.TryGetValue(targetCol, out var cell) ? cell : null;
             }
         }
 

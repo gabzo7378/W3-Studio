@@ -22,6 +22,152 @@
     "\n#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\n";
 
   // =========================================================================
+  // Block F1: Authentic WC3 1.27b MDX Unit DNC Lighting + Z-Fog Shader Hook
+  // Upgrades viewer.min.js MDX SD shaders at compile time (zero simulation) so
+  // units/buildings/doodads receive [UnitLights] DNC*Unit.mdx + war3map.w3i fog,
+  // honoring Unfogged (flag 32) and Additive/AddAlpha (filterMode 3/4) layers.
+  // =========================================================================
+  function patchMdxSdShaderSource(source) {
+    if (typeof source !== "string" || source.indexOf("/*W3S_F1_MDX*/") >= 0) {
+      return source;
+    }
+
+    // 1. MDX SD Vertex Shader (VertexGroups / ExtendedVertexGroups / Skin)
+    if (
+      source.indexOf("v_lightDir = normalize(u_lightPos - position);") >= 0 &&
+      source.indexOf("gl_Position = u_VP * vec4(position, 1.0);") >= 0
+    ) {
+      let out = source.replace(
+        "varying vec3 v_lightDir;",
+        "varying vec3 v_lightDir;\nvarying float v_fogDepth; /*W3S_F1_MDX*/"
+      );
+      out = out.replace(
+        "gl_Position = u_VP * vec4(position, 1.0);",
+        "gl_Position = u_VP * vec4(position, 1.0);\n  v_fogDepth = gl_Position.w;"
+      );
+      return out;
+    }
+
+    // 2. MDX SD Fragment Shader (lambert)
+    if (
+      source.indexOf("void lambert()") >= 0 &&
+      source.indexOf("uniform bool u_unshaded;") >= 0
+    ) {
+      const mdxF1Uniforms = `uniform bool u_unshaded;
+/*W3S_F1_MDX*/
+uniform float u_w3sHasUnitLight;
+uniform vec3 u_w3sUnitLightDir;
+uniform vec3 u_w3sUnitLightDiffuse;
+uniform vec3 u_w3sUnitLightAmbient;
+uniform float u_unfogged;
+varying float v_fogDepth;
+uniform vec4 u_fogColor;
+uniform vec3 u_fogRange;
+uniform float u_fogStyle;
+
+vec3 applyW3MdxFog(vec3 rgb) {
+  if (u_fogColor.a < 0.5 || u_unfogged > 0.5) return rgb;
+  float amt;
+  if (u_fogStyle < 0.5) {
+    amt = u_fogRange.y > u_fogRange.x
+      ? clamp((v_fogDepth - u_fogRange.x) / (u_fogRange.y - u_fogRange.x), 0.0, 1.0)
+      : (v_fogDepth >= u_fogRange.y ? 1.0 : 0.0);
+  } else {
+    float d = min(max(v_fogDepth, 0.0) * u_fogRange.z, 20.0);
+    amt = clamp(1.0 - exp(u_fogStyle < 1.5 ? -d : -d * d), 0.0, 1.0);
+  }
+  return mix(rgb, u_fogColor.rgb, amt);
+}`;
+
+      const lambertRe = /void\s+lambert\s*\(\s*\)\s*\{[\s\S]*?gl_FragColor\s*=\s*color;\s*\}/;
+      if (lambertRe.test(source)) {
+        let out = source.replace("uniform bool u_unshaded;", mdxF1Uniforms);
+        out = out.replace(
+          lambertRe,
+          `void lambert() {
+  vec4 color = getDiffuseColor();
+
+  if (!u_unshaded) {
+    if (u_w3sHasUnitLight > 0.5) {
+      float ndl = max(dot(normalize(v_normal), normalize(u_w3sUnitLightDir)), 0.0);
+      vec3 unitLit = max(u_w3sUnitLightAmbient + u_w3sUnitLightDiffuse * ndl, vec3(0.05));
+      color.rgb *= unitLit;
+    } else {
+      float lambertFactor = clamp(dot(normalize(v_normal), normalize(v_lightDir)), 0.0, 1.0);
+      lambertFactor = clamp(0.46 + 0.62 * lambertFactor, 0.36, 1.05);
+      color.rgb *= lambertFactor;
+    }
+  }
+
+  color.rgb = applyW3MdxFog(color.rgb);
+  gl_FragColor = color;
+}`
+        );
+        return out;
+      }
+    }
+
+    return source;
+  }
+
+  if (typeof WebGLRenderingContext !== "undefined" && WebGLRenderingContext.prototype && !WebGLRenderingContext.prototype._w3sF1ShaderHooked) {
+    WebGLRenderingContext.prototype._w3sF1ShaderHooked = true;
+    const origShaderSource = WebGLRenderingContext.prototype.shaderSource;
+    WebGLRenderingContext.prototype.shaderSource = function (shader, source) {
+      return origShaderSource.call(this, shader, patchMdxSdShaderSource(source));
+    };
+  }
+  if (typeof WebGL2RenderingContext !== "undefined" && WebGL2RenderingContext.prototype && !WebGL2RenderingContext.prototype._w3sF1ShaderHooked) {
+    WebGL2RenderingContext.prototype._w3sF1ShaderHooked = true;
+    const origShaderSource2 = WebGL2RenderingContext.prototype.shaderSource;
+    WebGL2RenderingContext.prototype.shaderSource = function (shader, source) {
+      return origShaderSource2.call(this, shader, patchMdxSdShaderSource(source));
+    };
+  }
+  if (typeof window !== "undefined") {
+    window.W3StudioPatchMdxSdShaderSource = patchMdxSdShaderSource;
+  }
+
+  function installMdxLayerBindHook(model) {
+    if (!model || !Array.isArray(model.layers) || model.layers.length === 0) return;
+    const layerProto = Object.getPrototypeOf(model.layers[0]);
+    if (!layerProto || layerProto._w3sF1BindHooked || typeof layerProto.bind !== "function") return;
+    layerProto._w3sF1BindHooked = true;
+    const origLayerBind = layerProto.bind;
+    layerProto.bind = function (shader) {
+      origLayerBind.call(this, shader);
+      const u = shader && shader.uniforms;
+      if (!u || u.u_w3sHasUnitLight === undefined) return;
+      const viewer = this.model && this.model.viewer;
+      const gl = viewer && viewer.gl;
+      if (!gl) return;
+      const map = viewer.map;
+      const vo = map && map._w3sViewOpts;
+      const lightingOn = !vo || vo.showLighting !== false;
+      const fogOn = !vo || vo.showFog !== false;
+      const ul = map && map._w3sUnitLight;
+      if (!lightingOn) {
+        gl.uniform1f(u.u_w3sHasUnitLight, 1);
+        if (u.u_w3sUnitLightDir !== undefined) gl.uniform3f(u.u_w3sUnitLightDir, 0, 0, 1);
+        if (u.u_w3sUnitLightDiffuse !== undefined) gl.uniform3f(u.u_w3sUnitLightDiffuse, 0, 0, 0);
+        if (u.u_w3sUnitLightAmbient !== undefined) gl.uniform3f(u.u_w3sUnitLightAmbient, 1, 1, 1);
+      } else if (ul) {
+        gl.uniform1f(u.u_w3sHasUnitLight, 1);
+        if (u.u_w3sUnitLightDir !== undefined) gl.uniform3fv(u.u_w3sUnitLightDir, ul.dir);
+        if (u.u_w3sUnitLightDiffuse !== undefined) gl.uniform3fv(u.u_w3sUnitLightDiffuse, ul.diffuse);
+        if (u.u_w3sUnitLightAmbient !== undefined) gl.uniform3fv(u.u_w3sUnitLightAmbient, ul.ambient);
+      } else {
+        gl.uniform1f(u.u_w3sHasUnitLight, 0);
+      }
+      const isSky = !!(map && map._w3sRenderingSky);
+      const isUnfogged = isSky || !fogOn || !!(this.unfogged || this.filterMode === 3 || this.filterMode === 4);
+      if (u.u_unfogged !== undefined) gl.uniform1f(u.u_unfogged, isUnfogged ? 1 : 0);
+      const fog = isUnfogged ? null : (map && map._w3sVisuals && map._w3sVisuals.fog);
+      setFogUniforms(gl, u, fog);
+    };
+  }
+
+  // =========================================================================
   // 0. Helpers: War3MapViewer.w3i, DNC MDX parser, TerrainLights INI, UberSplats
   //    + Block O1: Terrain Frustum Culling & WebGL Pipeline State Mirror
   //      (adapted from OpenWar3, MIT License — github.com/elevchyt/openwar3)
@@ -613,6 +759,7 @@
     }
 
     let buf = null;
+    let hasAuthenticShd = false;
     const shdFile = map.map && map.map.get("war3map.shd");
     if (shdFile) {
       try {
@@ -621,9 +768,13 @@
           if (isSimulatedW3sShd(map, sb, shdW, shdH)) {
             buf = new Uint8Array(shdW * shdH);
           } else {
+            const totalCells = shdW * shdH;
+            for (let k = 0; k < totalCells; k++) {
+              if (sb[k] > 0) { hasAuthenticShd = true; break; }
+            }
             buf = typeof map.softenShadowMap === "function"
               ? new Uint8Array(map.softenShadowMap(sb, shdW, shdH))
-              : new Uint8Array(sb.subarray(0, shdW * shdH));
+              : new Uint8Array(sb.subarray(0, totalCells));
           }
         }
       } catch {
@@ -633,6 +784,7 @@
     if (!buf) {
       buf = new Uint8Array(shdW * shdH);
     }
+    map._w3sHasAuthenticShd = hasAuthenticShd;
 
     // Preserve pre-boundary shadow map so live Boundary brush erase restores original shadows
     map._w3sShadowBaseBuf = new Uint8Array(buf);
@@ -890,7 +1042,14 @@
     }
   }
 
-  function setLightingUniforms(gl, u, sceneLight) {
+  function setLightingUniforms(gl, u, sceneLight, lightingOn) {
+    if (lightingOn === false) {
+      if (u.u_hasDncLight !== undefined) gl.uniform1f(u.u_hasDncLight, 1);
+      if (u.u_lightDir !== undefined) gl.uniform3f(u.u_lightDir, 0, 0, 1);
+      if (u.u_lightDiffuse !== undefined) gl.uniform3f(u.u_lightDiffuse, 0, 0, 0);
+      if (u.u_lightAmbient !== undefined) gl.uniform3f(u.u_lightAmbient, 1, 1, 1);
+      return;
+    }
     if (u.u_hasDncLight !== undefined) {
       gl.uniform1f(u.u_hasDncLight, sceneLight ? 1 : 0);
     }
@@ -910,6 +1069,12 @@
       v._w3sLightingPreset = key;
       if (v.map && v.map._w3sDncModel) {
         v.map._w3sSceneLight = evaluateDncLight(v.map._w3sDncModel, hour);
+      }
+      if (v.map && v.map._w3sUnitDncModel) {
+        v.map._w3sUnitLight = evaluateDncLight(v.map._w3sUnitDncModel, hour);
+      }
+      if (typeof window._w3sPulseRender === "function") {
+        window._w3sPulseRender(12);
       }
     }
   };
@@ -1002,7 +1167,7 @@ vec2 getUV(vec2 position, bool extended, float variation) {
   vec2 cell = getCell(variation);
   vec2 cellSize = vec2(extended ? 0.125 : 0.25, 0.25);
   vec2 uv = vec2(position.x, 1.0 - position.y);
-  vec2 pixelSize = vec2(1.0 / 512.0, 1.0 / 256.0);
+  vec2 pixelSize = vec2(extended ? (0.5 / 512.0) : (0.5 / 256.0), 0.5 / 256.0);
   return clamp((cell + uv) * cellSize, cell * cellSize + pixelSize, (cell + 1.0) * cellSize - pixelSize);
 }
 
@@ -1025,12 +1190,15 @@ void main() {
     vec2 corner = vec2(mod(a_InstanceID, u_size.x), floor(a_InstanceID / u_size.x));
     vec2 base = corner + a_position;
     vec2 heightSize = u_size + vec2(1.0);
+    // Block F1: u_heightMap is LUMINANCE_ALPHA FLOAT (.a = final height with cliff/ramp layer,
+    // .r = raw ground height without cliff layer). WC3 lights ground from RAW heights so cliffs/ramps
+    // never cast artificial dark shading bands onto adjacent flat tiles.
     float height = texture2D(u_heightMap, (base + vec2(0.5)) / heightSize).a;
 
-    float hL = texture2D(u_heightMap, (base + vec2(-0.5, 0.5)) / heightSize).a;
-    float hR = texture2D(u_heightMap, (base + vec2(1.5, 0.5)) / heightSize).a;
-    float hD = texture2D(u_heightMap, (base + vec2(0.5, -0.5)) / heightSize).a;
-    float hU = texture2D(u_heightMap, (base + vec2(0.5, 1.5)) / heightSize).a;
+    float hL = texture2D(u_heightMap, (base + vec2(-0.5, 0.5)) / heightSize).r;
+    float hR = texture2D(u_heightMap, (base + vec2(1.5, 0.5)) / heightSize).r;
+    float hD = texture2D(u_heightMap, (base + vec2(0.5, -0.5)) / heightSize).r;
+    float hU = texture2D(u_heightMap, (base + vec2(0.5, 1.5)) / heightSize).r;
 
     v_normal = normalize(vec3(hL - hR, hD - hU, 2.0));
     v_mapUv = base / u_size;
@@ -1054,6 +1222,7 @@ void main() {
   const GROUND_FS = `${GL_PREC}
 uniform sampler2D u_tilesets[14];
 uniform sampler2D u_shadowMap;
+uniform float u_shadowStrength;
 
 varying vec4 v_tilesets;
 varying vec2 v_uv[4];
@@ -1129,7 +1298,7 @@ void main() {
   }
 
   vec3 lighting = computeW3Lighting(v_normal);
-  float shadow = texture2D(u_shadowMap, clamp(v_mapUv, 0.0, 1.0)).a;
+  float shadow = texture2D(u_shadowMap, clamp(v_mapUv, 0.0, 1.0)).a * u_shadowStrength;
   vec3 lit = colorRgb * lighting * mix(vec3(1.0), vec3(0.60, 0.63, 0.70), shadow);
 
   gl_FragColor = vec4(applyW3Fog(lit), coverage);
@@ -1275,7 +1444,20 @@ void main() {
   float top = mix(topLeft, topRight, frac.x);
   float height = mix(bottom, top, frac.y);
 
-  v_normal = a_normal;
+  // Block F1: Stitch natural cliff & ramp top/border normals (nz > 0.6) to raw ground normal
+  // so grass-to-cliff and ramp borders share identical lighting while City cliff walls keep creases.
+  vec3 outNormal = normalize(a_normal);
+  if (outNormal.z > 0.6) {
+    vec2 gBase = clamp(gridPos, vec2(0.0), u_mapSize);
+    float ghL = texture2D(u_heightMap, (gBase + vec2(-1.0, 0.0)) * u_pixel + halfPixel).a;
+    float ghR = texture2D(u_heightMap, (gBase + vec2(1.0, 0.0)) * u_pixel + halfPixel).a;
+    float ghD = texture2D(u_heightMap, (gBase + vec2(0.0, -1.0)) * u_pixel + halfPixel).a;
+    float ghU = texture2D(u_heightMap, (gBase + vec2(0.0, 1.0)) * u_pixel + halfPixel).a;
+    vec3 gNormal = normalize(vec3(ghL - ghR, ghD - ghU, 2.0));
+    outNormal = normalize(mix(outNormal, gNormal, smoothstep(0.60, 0.85, outNormal.z)));
+  }
+
+  v_normal = outNormal;
   v_uv = a_uv;
   v_texture = a_instanceTexture;
   v_position = vec3(worldXY, a_position.z + a_instancePosition.z + height * 128.0);
@@ -1289,6 +1471,7 @@ void main() {
   const CLIFF_FS = `${GL_PREC}
 uniform sampler2D u_cliffTextures[8];
 uniform sampler2D u_shadowMap;
+uniform float u_shadowStrength;
 
 varying vec3 v_normal;
 varying vec2 v_uv;
@@ -1310,11 +1493,27 @@ vec4 sampleCliff(float texIdx, vec2 uv) {
   else return texture2D(u_cliffTextures[7], uv);
 }
 
+vec3 computeW3CliffLighting(vec3 normal) {
+  vec3 n = normalize(normal);
+  if (u_hasDncLight > 0.5) {
+    vec3 dir = normalize(u_lightDir);
+    float ndl = max(dot(n, dir), 0.0);
+    float softWrap = clamp(dot(n, dir) * 0.5 + 0.5, 0.0, 1.0);
+    float topLit = mix(ndl, softWrap, 0.22);
+    // Authentic WC3 cliff-wall shading response: steep rock faces stay evenly shaded instead
+    // of flashing harsh bright/dark seams across neighboring cliff tiles, while lips/ramps match ground.
+    float wallLit = 0.16 + 0.07 * ndl;
+    float lit = mix(wallLit, topLit, smoothstep(0.30, 0.75, n.z));
+    return max(u_lightAmbient + u_lightDiffuse * lit, vec3(0.05));
+  }
+  return computeW3Lighting(n);
+}
+
 void main() {
   vec4 color = sampleCliff(v_texture, v_uv);
 
-  vec3 lighting = computeW3Lighting(v_normal);
-  float shadow = texture2D(u_shadowMap, clamp(v_mapUv, 0.0, 1.0)).a;
+  vec3 lighting = computeW3CliffLighting(v_normal);
+  float shadow = texture2D(u_shadowMap, clamp(v_mapUv, 0.0, 1.0)).a * u_shadowStrength;
   vec3 lit = color.rgb * lighting * mix(vec3(1.0), vec3(0.60, 0.63, 0.70), shadow);
 
   gl_FragColor = vec4(applyW3Fog(lit), color.a);
@@ -1400,8 +1599,8 @@ void main() {
   vec2 halfPixel = 0.5 / (u_size + 1.0);
   vec2 pixel = 1.0 / (u_size + 1.0);
   vec2 tile = (a_position - u_offset) / 128.0;
-  vec2 corner = floor(tile);
-  vec2 frac = tile - corner;
+  vec2 corner = clamp(floor(tile), vec2(0.0), u_size - vec2(1.0));
+  vec2 frac = clamp(tile - corner, vec2(0.0), vec2(1.0));
 
   float h00 = texture2D(u_heightMap, corner * pixel + halfPixel).a;
   float h10 = texture2D(u_heightMap, (corner + vec2(1.0, 0.0)) * pixel + halfPixel).a;
@@ -1576,9 +1775,10 @@ void main() {
           const resp = await fetch("https://w3studio.local/mpq/" + rel.replace(/\\/g, "/"));
           return resp.ok ? await resp.text() : null;
         };
-        const [splatText, wedText] = await Promise.all([
+        const [splatText, wedText, weatherText] = await Promise.all([
           fetchText("Splats/UberSplatData.slk"),
-          fetchText("UI/WorldEditData.txt")
+          fetchText("UI/WorldEditData.txt"),
+          fetchText("TerrainArt/Weather.slk")
         ]);
         if (splatText && viewer.waterData && viewer.waterData.constructor) {
           const tbl = new viewer.waterData.constructor();
@@ -1587,6 +1787,10 @@ void main() {
         }
         if (wedText) {
           viewer._w3sTerrainLights = parseIniSection(wedText, "TerrainLights");
+          viewer._w3sUnitLights = parseIniSection(wedText, "UnitLights");
+        }
+        if (weatherText) {
+          viewer._w3sWeatherDefs = parseWeatherSlkTable(weatherText, viewer.waterData && viewer.waterData.constructor);
         }
       } catch (err) {
         console.debug("[W3Studio Fixes] Extra base files skipped:", err);
@@ -1695,29 +1899,125 @@ void main() {
     if (!cleaned) {
       return Promise.resolve(null);
     }
-    return origMapLoad.call(this, cleaned);
+    const p = origMapLoad.call(this, cleaned);
+    if (p && typeof p.then === "function") {
+      return p.then((res) => {
+        if (res && Array.isArray(res.layers) && res.layers.length > 0) {
+          installMdxLayerBindHook(res);
+        }
+        return res;
+      });
+    }
+    return p;
   };
+
+  const DEFAULT_TERRAIN_DNC_PATH = "Environment/DNC/DNCLordaeron/DNCLordaeronTerrain/DNCLordaeronTerrain.mdx";
+  const DEFAULT_UNIT_DNC_PATH = "Environment/DNC/DNCLordaeron/DNCLordaeronUnit/DNCLordaeronUnit.mdx";
+
+  async function fetchDncModel(relPath, map) {
+    if (!relPath) return null;
+    const mdxPath = relPath.replace(/\.mdl$/i, ".mdx").replace(/\\/g, "/");
+    const resp = await fetch("https://w3studio.local/mpq/" + mdxPath);
+    if (!resp.ok || (map && map._w3sDead)) return null;
+    const buf = await resp.arrayBuffer();
+    if (!buf || (map && map._w3sDead)) return null;
+    return readLightMdx(new Uint8Array(buf));
+  }
 
   async function loadMapDncLight(map) {
     try {
       const viewer = map.viewer;
       await ensureExtraBaseFiles(viewer);
       const env = (map._w3sVisuals && map._w3sVisuals.lightEnv) || (map.solverParams && map.solverParams.tileset || "L").toUpperCase();
-      const mapEntry = viewer._w3sTerrainLights && viewer._w3sTerrainLights.get(env);
-      if (!mapEntry) return;
-      const mdxPath = mapEntry.replace(/\.mdl$/i, ".mdx").replace(/\\/g, "/");
-      const resp = await fetch("https://w3studio.local/mpq/" + mdxPath);
-      if (!resp.ok || map._w3sDead) return;
-      const buf = await resp.arrayBuffer();
-      if (!buf || map._w3sDead) return;
-      const dncModel = readLightMdx(new Uint8Array(buf));
-      if (!dncModel) return;
-      map._w3sDncModel = dncModel;
+      const terrainEntry = (viewer._w3sTerrainLights && viewer._w3sTerrainLights.get(env)) || DEFAULT_TERRAIN_DNC_PATH;
+      const unitEntry = (viewer._w3sUnitLights && viewer._w3sUnitLights.get(env)) || DEFAULT_UNIT_DNC_PATH;
+      const [terrainDnc, unitDnc] = await Promise.all([
+        fetchDncModel(terrainEntry, map),
+        fetchDncModel(unitEntry, map)
+      ]);
+      if (map._w3sDead) return;
       const hour = Number.isFinite(viewer._w3sLightingHour) ? viewer._w3sLightingHour : 12;
-      map._w3sSceneLight = evaluateDncLight(dncModel, hour);
+      if (terrainDnc) {
+        map._w3sDncModel = terrainDnc;
+        map._w3sSceneLight = evaluateDncLight(terrainDnc, hour);
+      }
+      if (unitDnc) {
+        map._w3sUnitDncModel = unitDnc;
+        map._w3sUnitLight = evaluateDncLight(unitDnc, hour);
+      } else if (terrainDnc) {
+        map._w3sUnitDncModel = terrainDnc;
+        map._w3sUnitLight = evaluateDncLight(terrainDnc, hour);
+      }
+      if (typeof window._w3sPulseRender === "function") {
+        window._w3sPulseRender(10);
+      }
     } catch (err) {
       console.debug("[W3Studio Fixes] DNC lighting load skipped:", err);
     }
+  }
+
+  function parseW3rRegions(bytes) {
+    const out = [];
+    if (!bytes || bytes.length < 8) return out;
+    try {
+      const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      let p = 0;
+      const version = dv.getInt32(p, true); p += 4;
+      if (version !== 5) return out;
+      const count = dv.getInt32(p, true); p += 4;
+      if (count <= 0 || count > 20000) return out;
+      const decoder = typeof TextDecoder === "function" ? new TextDecoder("utf-8", { fatal: false }) : null;
+      const readCString = () => {
+        const start = p;
+        while (p < bytes.length && bytes[p] !== 0) p++;
+        const slice = bytes.subarray(start, p);
+        if (p < bytes.length) p++;
+        if (decoder) return decoder.decode(slice);
+        let s = "";
+        for (let i = 0; i < slice.length; i++) s += String.fromCharCode(slice[i]);
+        return s;
+      };
+      for (let i = 0; i < count; i++) {
+        if (p + 16 > bytes.length) break;
+        const left = dv.getFloat32(p, true); p += 4;
+        const bottom = dv.getFloat32(p, true); p += 4;
+        const right = dv.getFloat32(p, true); p += 4;
+        const top = dv.getFloat32(p, true); p += 4;
+        const name = readCString();
+        if (p + 8 > bytes.length) break;
+        const creationNumber = dv.getInt32(p, true); p += 4;
+        const w0 = bytes[p], w1 = bytes[p + 1], w2 = bytes[p + 2], w3 = bytes[p + 3];
+        p += 4;
+        let weatherCode = "";
+        if ((w0 | w1 | w2 | w3) !== 0 && w0 >= 32 && w0 <= 126 && w1 >= 32 && w1 <= 126 && w2 >= 32 && w2 <= 126 && w3 >= 32 && w3 <= 126) {
+          weatherCode = String.fromCharCode(w0, w1, w2, w3);
+        }
+        const ambientSound = readCString();
+        if (p + 4 > bytes.length) break;
+        const colorB = bytes[p++], colorG = bytes[p++], colorR = bytes[p++];
+        p++; // alpha
+        out.push({
+          creationNumber,
+          name,
+          left: Math.min(left, right),
+          bottom: Math.min(bottom, top),
+          right: Math.max(left, right),
+          top: Math.max(bottom, top),
+          weatherCode,
+          ambientSound,
+          colorR,
+          colorG,
+          colorB
+        });
+      }
+    } catch (err) {
+      console.debug("[W3Studio Fixes] war3map.w3r parse skipped:", err);
+    }
+    return out;
+  }
+
+  if (typeof window !== "undefined") {
+    window.W3StudioParseW3rRegions = parseW3rRegions;
   }
 
   const origLoadMapInfo = proto.loadMapInformation;
@@ -1725,6 +2025,8 @@ void main() {
     origLoadMapInfo.apply(this, arguments);
     const wpmFile = this.map && this.map.get("war3map.wpm");
     this._w3sPathing = wpmFile ? parseWpmPathing(wpmFile.bytes()) : null;
+    const w3rFile = this.map && this.map.get("war3map.w3r");
+    this._w3sW3rRegions = w3rFile ? parseW3rRegions(w3rFile.bytes()) : [];
     const w3iFile = this.map && this.map.get("war3map.w3i");
     this._w3sVisuals = (w3iFile && parseW3iVisuals(w3iFile.bytes())) || {
       flags: MAP_FLAG_CLIFF_SHORES | MAP_FLAG_ROLLING_SHORES,
@@ -1827,6 +2129,8 @@ void main() {
       installGlPipelineStateTracker(this.viewer.gl);
     }
     initTerrainCullerForMap(this);
+    // Block F1: Pack raw (cliff-free) + final heights into LUMINANCE_ALPHA FLOAT ground heightMap
+    syncGroundHeightMapWithRaw(this);
 
     // Block O4: Build Gaussian-smoothed camera height field (sigma = 4 cells = 512 world units)
     initCameraHeightFieldForMap(this);
@@ -1843,6 +2147,15 @@ void main() {
       refreshShorelineInstances(this);
     } catch (err) {
       console.debug("[W3Studio Fixes] Shoreline setup skipped:", err);
+    }
+
+    // Block F1: Initialize real data-driven 3D Weather.slk emitter (global w3i + per-region w3r)
+    try {
+      if (typeof this.syncWeatherEffects === "function") {
+        this.syncWeatherEffects(this._w3sShowWeather !== false, this._w3sWeatherOverride || "", this._w3sW3rRegions || []);
+      }
+    } catch (err) {
+      console.debug("[W3Studio Fixes] 3D weather setup skipped:", err);
     }
   };
 
@@ -2035,10 +2348,16 @@ void main() {
         this.follow(this.worldScene.camera);
       }
       const gl = this.viewer && this.viewer.gl;
+      const map = this.viewer && this.viewer.map;
       const hadDepthTest = gl && typeof gl.isEnabled === "function" ? !!gl.isEnabled(gl.DEPTH_TEST) : true;
 
-      if (typeof this.scene.renderOpaque === "function") this.scene.renderOpaque();
-      if (typeof this.scene.renderTranslucent === "function") this.scene.renderTranslucent();
+      if (map) map._w3sRenderingSky = true;
+      try {
+        if (typeof this.scene.renderOpaque === "function") this.scene.renderOpaque();
+        if (typeof this.scene.renderTranslucent === "function") this.scene.renderTranslucent();
+      } finally {
+        if (map) map._w3sRenderingSky = false;
+      }
 
       // Critical (OpenWar3 sky.ts): BlizzardSky disables DEPTH_TEST while SkyLight writes depth;
       // restore DEPTH_TEST and wipe DEPTH_BUFFER_BIT so world terrain & units never get occluded by the dome.
@@ -2489,6 +2808,8 @@ void main() {
 
   proto.renderGround = function () {
     if (!this.terrainReady || !this.heightMap) return;
+    const vo = this._w3sViewOpts;
+    if (vo && vo.terrainMode === 2) return; // WE 1.27b View -> Terrain -> Hidden (T)
     const gl = this.viewer.gl;
     installGlPipelineStateTracker(gl);
     const webgl = this.viewer.webgl;
@@ -2512,12 +2833,16 @@ void main() {
     gl.uniform2f(u.u_size, this.columns, this.rows);
     gl.uniform1i(u.u_shadowMap, 14);
     gl.uniform1i(u.u_heightMap, 15);
-    setFogUniforms(gl, u, this._w3sVisuals && this._w3sVisuals.fog);
-    setLightingUniforms(gl, u, this._w3sSceneLight);
+    if (u.u_shadowStrength !== undefined) {
+      gl.uniform1f(u.u_shadowStrength, (!vo || vo.showShadows !== false) ? 1.0 : 0.0);
+    }
+    const activeFog = (!vo || vo.showFog !== false) ? (this._w3sVisuals && this._w3sVisuals.fog) : null;
+    setFogUniforms(gl, u, activeFog);
+    setLightingUniforms(gl, u, this._w3sSceneLight, !vo || vo.showLighting !== false);
     gl.activeTexture(gl.TEXTURE14);
     gl.bindTexture(gl.TEXTURE_2D, this.shadowMap);
     gl.activeTexture(gl.TEXTURE15);
-    gl.bindTexture(gl.TEXTURE_2D, this.heightMap);
+    gl.bindTexture(gl.TEXTURE_2D, this._w3sGroundHeightMap || this.heightMap);
 
     gl.bindBuffer(gl.ARRAY_BUFFER, this.vertexBuffer);
     gl.vertexAttribPointer(a.a_position, 2, gl.FLOAT, false, 0, 0);
@@ -2542,6 +2867,20 @@ void main() {
       gl.vertexAttribPointer(a.a_variations, 4, gl.UNSIGNED_BYTE, false, 0, byteOffset);
     };
 
+    const anisoExt = gl._w3sAnisoExt !== undefined
+      ? gl._w3sAnisoExt
+      : (gl._w3sAnisoExt = gl.getExtension("EXT_texture_filter_anisotropic") || gl.getExtension("WEBKIT_EXT_texture_filter_anisotropic") || null);
+    const maxAniso = anisoExt ? Math.min(4, gl.getParameter(anisoExt.MAX_TEXTURE_MAX_ANISOTROPY_EXT) || 1) : 1;
+    const configureTerrainTex = (tex) => {
+      if (!tex || !tex.webglResource || tex._w3sTerrainTexConfigured) return;
+      tex._w3sTerrainTexConfigured = true;
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      if (anisoExt && maxAniso > 1) {
+        gl.texParameterf(gl.TEXTURE_2D, anisoExt.TEXTURE_MAX_ANISOTROPY_EXT, maxAniso);
+      }
+    };
+
     const fallbackTex = ensureFallbackResource(this);
     gl.uniform1f(u.u_baseTileset, 0);
     for (let i = 0, n = Math.min(count, 14); i < n; i++) {
@@ -2549,18 +2888,25 @@ void main() {
       gl.uniform1f(u[`u_extended[${i}]`], tex.width > tex.height ? 1 : 0);
       gl.uniform1i(u[`u_tilesets[${i}]`], i);
       webgl.bindTexture(tex, i);
+      configureTerrainTex(tex);
     }
     this._w3sDrawCulledCells(rebindGround);
 
     if (count > 14) {
+      // Pass 2 (tilesets 15..16 & Blight): use LEQUAL so coplanar terrain overlays never fail gl.LESS depth test
+      gl.depthFunc(gl.LEQUAL);
+      gl.depthMask(false);
       gl.uniform1f(u.u_baseTileset, 14);
       for (let i = 0, n = Math.min(count - 14, 14); i < n; i++) {
         const tex = textures[i + 14] || fallbackTex;
         gl.uniform1f(u[`u_extended[${i}]`], tex.width > tex.height ? 1 : 0);
         gl.uniform1i(u[`u_tilesets[${i}]`], i);
         webgl.bindTexture(tex, i);
+        configureTerrainTex(tex);
       }
       this._w3sDrawCulledCells(rebindGround);
+      gl.depthMask(true);
+      gl.depthFunc(gl.LESS);
     }
 
     ext.vertexAttribDivisorANGLE(a.a_textures, 0);
@@ -2571,6 +2917,8 @@ void main() {
   proto.renderCliffs = function () {
     if (!this.cliffsReady || !this.cliffModels || this.cliffModels.length === 0) return;
     if (!this.cliffTextures || this.cliffTextures.length === 0) return;
+    const vo = this._w3sViewOpts;
+    if (vo && vo.terrainMode === 2) return; // WE 1.27b View -> Terrain -> Hidden (T)
 
     const gl = this.viewer.gl;
     const webgl = this.viewer.webgl;
@@ -2591,8 +2939,12 @@ void main() {
     gl.uniform2f(u.u_pixel, 1 / (this.columns + 1), 1 / (this.rows + 1));
     gl.uniform2fv(u.u_centerOffset, this.centerOffset);
     gl.uniform2f(u.u_mapSize, this.columns, this.rows);
-    setFogUniforms(gl, u, this._w3sVisuals && this._w3sVisuals.fog);
-    setLightingUniforms(gl, u, this._w3sSceneLight);
+    if (u.u_shadowStrength !== undefined) {
+      gl.uniform1f(u.u_shadowStrength, (!vo || vo.showShadows !== false) ? 1.0 : 0.0);
+    }
+    const activeFog = (!vo || vo.showFog !== false) ? (this._w3sVisuals && this._w3sVisuals.fog) : null;
+    setFogUniforms(gl, u, activeFog);
+    setLightingUniforms(gl, u, this._w3sSceneLight, !vo || vo.showLighting !== false);
 
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.cliffHeightMap);
@@ -2601,9 +2953,15 @@ void main() {
       ? this.cliffTextures[0].webglResource
       : ensureFallbackResource(this).webglResource;
 
+    const cliffAnisoExt = gl._w3sAnisoExt !== undefined
+      ? gl._w3sAnisoExt
+      : (gl._w3sAnisoExt = gl.getExtension("EXT_texture_filter_anisotropic") || gl.getExtension("WEBKIT_EXT_texture_filter_anisotropic") || null);
+    const cliffMaxAniso = cliffAnisoExt ? Math.min(4, gl.getParameter(cliffAnisoExt.MAX_TEXTURE_MAX_ANISOTROPY_EXT) || 1) : 1;
+
     for (let i = 0; i < 8; i++) {
-      const cTex = this.cliffTextures[i] && this.cliffTextures[i].webglResource
-        ? this.cliffTextures[i].webglResource
+      const cObj = this.cliffTextures[i];
+      const cTex = cObj && cObj.webglResource
+        ? cObj.webglResource
         : tex0;
       const unit = 1 + i;
       if (u[`u_cliffTextures[${i}]`] !== undefined) {
@@ -2611,6 +2969,14 @@ void main() {
       }
       gl.activeTexture(gl.TEXTURE0 + unit);
       gl.bindTexture(gl.TEXTURE_2D, cTex);
+      if (cObj && cObj.webglResource && !cObj._w3sCliffTexConfigured) {
+        cObj._w3sCliffTexConfigured = true;
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+        if (cliffAnisoExt && cliffMaxAniso > 1) {
+          gl.texParameterf(gl.TEXTURE_2D, cliffAnisoExt.TEXTURE_MAX_ANISOTROPY_EXT, cliffMaxAniso);
+        }
+      }
     }
 
     if (u.u_shadowMap !== undefined) {
@@ -2634,6 +3000,8 @@ void main() {
 
   proto.renderWater = function () {
     if (!this.terrainReady || !this.waterTextures || this.waterTextures.length === 0) return;
+    const vo = this._w3sViewOpts;
+    if (vo && vo.showWater === false) return;
     const waterTex = this.waterTextures[0 | this.waterIndex] || this.waterTextures[0];
     if (!waterTex) return;
 
@@ -2676,9 +3044,12 @@ void main() {
       const wt = (this._w3sVisuals && this._w3sVisuals.waterTint) || [1, 1, 1, 1];
       gl.uniform4f(u.u_waterTint, wt[0], wt[1], wt[2], wt[3]);
     }
+    const voWater = this._w3sViewOpts;
     if (u.u_waterLightTint !== undefined) {
       const sl = this._w3sSceneLight;
-      if (sl) {
+      if (voWater && voWater.showLighting === false) {
+        gl.uniform3f(u.u_waterLightTint, 1, 1, 1);
+      } else if (sl) {
         gl.uniform3f(
           u.u_waterLightTint,
           Math.max(0.15, Math.min(1.05, sl.ambient[0] + sl.diffuse[0] * 0.55)),
@@ -2689,7 +3060,8 @@ void main() {
         gl.uniform3f(u.u_waterLightTint, 1, 1, 1);
       }
     }
-    setFogUniforms(gl, u, this._w3sVisuals && this._w3sVisuals.fog);
+    const activeWaterFog = (!voWater || voWater.showFog !== false) ? (this._w3sVisuals && this._w3sVisuals.fog) : null;
+    setFogUniforms(gl, u, activeWaterFog);
 
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.heightMap);
@@ -3281,6 +3653,9 @@ void main() {
         wpm.cells[rowOff + gx] = (old & 0xf0) | baseFlag | occ;
       }
     }
+    if (this._w3sPathingOverlay3D) {
+      this._w3sPathingOverlay3D.markDirty();
+    }
   };
 
   // --- UberSplat entry tracking keyed by creationNumber ---
@@ -3652,7 +4027,11 @@ void main() {
           : "";
 
         if (!isDisabledShadowStr(bldgSh)) {
-          emitBuildingOrDestructibleShadow(map, bldgSh, u.dooUnit.location[0], u.dooUnit.location[1], 0.48);
+          // Authentic World Editor behavior: baked war3map.shd already holds static building shadows;
+          // only emit official BLP building shadow when war3map.shd is absent/empty or building was moved/placed live.
+          if (!map._w3sHasAuthenticShd || u._w3sLiveShadowDirty) {
+            emitBuildingOrDestructibleShadow(map, bldgSh, u.dooUnit.location[0], u.dooUnit.location[1], 0.48);
+          }
         } else if (!isDisabledShadowStr(unitSh)) {
           const rawW = (ov && typeof (ov.ShadowW ?? ov.shadowW) === "number" && (ov.ShadowW ?? ov.shadowW) > 0)
             ? (ov.ShadowW ?? ov.shadowW)
@@ -3689,7 +4068,9 @@ void main() {
         if (!isDest) continue;
         const sh = ov ? String(ov.ShadowTex ?? ov.shadowTex ?? "") : readSlkStr(t, "shadow");
         if (isDisabledShadowStr(sh) || sh === "1") continue;
-        emitBuildingOrDestructibleShadow(map, sh, d.dooDoodad.location[0], d.dooDoodad.location[1], 0.48);
+        if (!map._w3sHasAuthenticShd || d._w3sLiveShadowDirty) {
+          emitBuildingOrDestructibleShadow(map, sh, d.dooDoodad.location[0], d.dooDoodad.location[1], 0.48);
+        }
       }
     }
   }
@@ -3921,9 +4302,72 @@ void main() {
     return animSet.stand;
   }
 
+  const PLANTED_ANCIENT_IDS = new Set([
+    "etol", "etoa", "etoe", "eaom", "eaoe", "eaow", "eden", "etrp"
+  ]);
+  const ROOT_ABILITY_RE = /\b(?:aro1|aro2|aroo)\b/i;
+
+  function isRootedAncientBuilding(rawcode, isBuilding, abilList, sequences) {
+    const code = String(rawcode || "").trim().toLowerCase();
+    if (PLANTED_ANCIENT_IDS.has(code)) return true;
+    if (abilList && ROOT_ABILITY_RE.test(String(abilList))) return true;
+    if (!isBuilding || !Array.isArray(sequences) || sequences.length === 0) return false;
+
+    // Detect any custom building using an Ancient model (plain Walk + Stand...Alternate + Morph Alternate)
+    let hasPlainWalk = false;
+    let hasStandAlternate = false;
+    let hasMorphAlternate = false;
+    for (let i = 0; i < sequences.length; i++) {
+      const nm = String((sequences[i] && sequences[i].name) || "").toLowerCase();
+      if (!nm) continue;
+      if (/^walk\b/.test(nm) && !/\balternate\b/.test(nm)) hasPlainWalk = true;
+      if (/\bstand\b/.test(nm) && /\balternate\b/.test(nm) && !/\b(work|birth|death|decay|portrait)\b/.test(nm)) {
+        hasStandAlternate = true;
+      }
+      if (/\bmorph\b/.test(nm) && /\balternate\b/.test(nm)) hasMorphAlternate = true;
+    }
+    return hasPlainWalk && hasStandAlternate && hasMorphAlternate;
+  }
+
+  function resolveEffectiveUnitAnimProps(rawcode, baseProps, isBuilding, abilList, sequences) {
+    const props = Array.isArray(baseProps)
+      ? baseProps.map((p) => String(p || "").trim().toLowerCase()).filter((p) => p.length > 0 && p !== "_")
+      : [];
+    const hasState = props.some((p) => ANIM_STATE_PROPS.has(p));
+    if (!hasState && isRootedAncientBuilding(rawcode, isBuilding, abilList, sequences)) {
+      props.push("alternate");
+    }
+    return props;
+  }
+
   window.W3StudioApplyAnimProps = applyWc3AnimProps;
   window.W3StudioBuildAnimSet = buildWc3AnimSet;
   window.W3StudioPickStandSequence = pickRequiredStandSequenceIndex;
+  window.W3StudioResolveUnitAnimProps = resolveEffectiveUnitAnimProps;
+
+  function selectUnitStandSequence(inst, sequences, animProps, phaseSeed) {
+    if (!inst || !Array.isArray(sequences) || sequences.length === 0) return -1;
+    const animSet = buildWc3AnimSet(sequences, animProps || []);
+    const seqIdx = pickRequiredStandSequenceIndex(sequences, animProps || []);
+    if (seqIdx < 0) return -1;
+
+    // Force continuous loop when there is a single stand clip (e.g. MoonWell/GoldMine with nonLooping=1,
+    // Night Elf Ancients, Necropolis, Ziggurat, Arcane Vault) so animations & particles never freeze at frame end.
+    if (typeof inst.setSequenceLoopMode === "function") {
+      inst.setSequenceLoopMode(animSet.standVariants.length <= 1 ? 2 : 0);
+    }
+    inst.setSequence(seqIdx);
+
+    if (typeof phaseSeed === "number" && phaseSeed > 0) {
+      const seq = sequences[seqIdx];
+      const iv = seq && seq.interval;
+      if (iv && iv[1] > iv[0] + 120) {
+        const dur = iv[1] - iv[0];
+        inst.frame = iv[0] + ((Math.abs(phaseSeed) * 317) % Math.max(1, dur - 32));
+      }
+    }
+    return seqIdx;
+  }
 
   function applyUnitAnimProps(map, unitObj) {
     if (!map || !unitObj || !unitObj.dooUnit) return;
@@ -3931,29 +4375,45 @@ void main() {
     const overrides = (map.viewer && map.viewer._w3sObjectOverrides) || window._w3sObjectOverrides || null;
     const ov = findClientObjectOverride(overrides, rawcode);
     const ovAnim = ov && (ov.AnimProps ?? ov.animProps);
+    const row = unitObj.row || getRowCaseInsensitive(map.unitsData, rawcode);
 
     let rawAnimStr = "";
     if (typeof ovAnim === "string" && ovAnim.trim().length > 0 && ovAnim.trim() !== "_") {
       rawAnimStr = ovAnim;
     } else {
-      const row = getRowCaseInsensitive(map.unitsData, rawcode);
       const rowAnim = row && typeof row.string === "function" ? row.string("animProps") : "";
       if (rowAnim && rowAnim.trim() !== "_") {
         rawAnimStr = rowAnim;
       }
     }
 
-    const nextProps = rawAnimStr
+    const baseProps = rawAnimStr
       ? rawAnimStr.split(",").map((s) => s.trim().toLowerCase()).filter((s) => s.length > 0 && s !== "_")
       : [];
+
+    const isBuilding = ov && typeof (ov.IsBuilding ?? ov.isBldg ?? ov.isbldg) === "boolean"
+      ? !!(ov.IsBuilding ?? ov.isBldg ?? ov.isbldg)
+      : !!(row && typeof row.string === "function" && row.string("isbldg") === "1");
+    const abilList = (ov && (ov.AbilList ?? ov.abilList)) || (row && typeof row.string === "function" ? row.string("abilList") : "");
+    const modelSeqs = unitObj.instance && unitObj.instance.model && Array.isArray(unitObj.instance.model.sequences)
+      ? unitObj.instance.model.sequences
+      : null;
+
+    const nextProps = resolveEffectiveUnitAnimProps(rawcode, baseProps, isBuilding, abilList, modelSeqs);
 
     const prevKey = Array.isArray(unitObj.requiredAnimProps) ? unitObj.requiredAnimProps.join(",") : "";
     const nextKey = nextProps.join(",");
     if (nextKey !== prevKey || !unitObj._w3sAnimPropsInitialized) {
       unitObj._w3sAnimPropsInitialized = true;
       unitObj.requiredAnimProps = nextProps;
+      unitObj._w3sIsBuilding = isBuilding;
+      unitObj._w3sAbilList = abilList;
       if (unitObj.instance && typeof unitObj.instance.setSequence === "function") {
-        try { unitObj.instance.setSequence(-1); } catch {}
+        if (modelSeqs && modelSeqs.length > 0) {
+          try { selectUnitStandSequence(unitObj.instance, modelSeqs, nextProps, unitObj.creationNumber || 1); } catch {}
+        } else {
+          try { unitObj.instance.setSequence(-1); } catch {}
+        }
       }
     }
 
@@ -3969,9 +4429,15 @@ void main() {
           Array.isArray(this.instance.model.sequences) &&
           this.instance.model.sequences.length > 0
         ) {
-          const seqIdx = pickRequiredStandSequenceIndex(this.instance.model.sequences, this.requiredAnimProps || []);
+          const effProps = resolveEffectiveUnitAnimProps(
+            this.dooUnit && this.dooUnit.id,
+            this.requiredAnimProps || [],
+            !!this._w3sIsBuilding,
+            this._w3sAbilList || "",
+            this.instance.model.sequences
+          );
+          const seqIdx = selectUnitStandSequence(this.instance, this.instance.model.sequences, effProps, 0);
           if (seqIdx >= 0) {
-            this.instance.setSequence(seqIdx);
             return;
           }
         }
@@ -4105,10 +4571,11 @@ void main() {
         unitObj.instance = nextInst;
         applyUnitVisualOverrides(map, unitObj, ov, row);
         unitObj.requiredAnimProps = null;
+        unitObj._w3sAnimPropsInitialized = false;
         applyUnitAnimProps(map, unitObj);
         if (nextInst.sequence === -1 && newModel.sequences && newModel.sequences.length > 0) {
-          const standIdx = newModel.sequences.findIndex((s) => s && /^stand\b/i.test(s.name || ""));
-          nextInst.setSequence(standIdx >= 0 ? standIdx : 0);
+          const picked = selectUnitStandSequence(nextInst, newModel.sequences, unitObj.requiredAnimProps || [], unitObj.creationNumber || 1);
+          if (picked < 0) nextInst.setSequence(0);
         }
         if (typeof window._w3sPulseRender === "function") window._w3sPulseRender(30);
       }).catch(() => {});
@@ -4136,19 +4603,28 @@ void main() {
     doodadObj.selectionScale = rawSel > 15 ? rawSel / 72 : (rawSel > 0.05 ? rawSel : 1);
 
     const loc = doodadObj.dooDoodad.location;
+    const angle = doodadObj.dooDoodad.angle || 0;
     const sx = (doodadObj.dooDoodad.scale[0] || 1) * baseScale;
     const sy = (doodadObj.dooDoodad.scale[1] || 1) * baseScale;
     const sz = (doodadObj.dooDoodad.scale[2] || 1) * baseScale;
     if (doodadObj.instance) {
-      const halfA = (doodadObj.dooDoodad.angle || 0) * 0.5;
       if (typeof doodadObj.instance.setLocation === "function") {
         doodadObj.instance.setLocation([loc[0], loc[1], (loc[2] || 0) + flyH]);
       }
+      const maxPitch = readDoodadTiltParam(ov, row, "maxPitch");
+      const maxRoll = readDoodadTiltParam(ov, row, "maxRoll");
+      const [nx, ny, nz] = (maxPitch > 0 || maxRoll > 0)
+        ? sampleTerrainRawNormal(map, loc[0], loc[1])
+        : [0, 0, 1];
+      const rotQuat = computeDoodadRotationQuat(nx, ny, nz, angle, maxPitch, maxRoll);
       if (typeof doodadObj.instance.setRotation === "function") {
-        doodadObj.instance.setRotation([0, 0, Math.sin(halfA), Math.cos(halfA)]);
+        doodadObj.instance.setRotation(rotQuat);
       }
+      // Block F1: WC3 applies non-uniform XY scale for doodads (doodid) along WORLD axes
+      // after Z rotation, not local model axes (OpenWar3 doodadScale.ts).
+      const effScale = isDest ? [sx, sy, sz] : computeWorldAxisScale(sx, sy, sz, angle);
       if (typeof doodadObj.instance.setScale === "function") {
-        doodadObj.instance.setScale([sx, sy, sz]);
+        doodadObj.instance.setScale(effScale);
       }
 
       let r = 255, g = 255, b = 255;
@@ -5185,6 +5661,10 @@ void main() {
       this.doodads.push = function (...items) {
         const curOverrides = (self.viewer && self.viewer._w3sObjectOverrides) || window._w3sObjectOverrides || null;
         for (const item of items) {
+          if (item && self._w3sPendingLiveDoodads && self._w3sPendingLiveDoodads.has(item.creationNumber)) {
+            item._w3sLiveShadowDirty = true;
+            self._w3sPendingLiveDoodads.delete(item.creationNumber);
+          }
           applyLiveObjectOverrideToDoodad(self, item, curOverrides);
         }
         const res = origPushD(...items);
@@ -5209,6 +5689,10 @@ void main() {
       this.units.push = function (...items) {
         const curOverrides = (self.viewer && self.viewer._w3sObjectOverrides) || window._w3sObjectOverrides || null;
         for (const item of items) {
+          if (item && self._w3sPendingLiveUnits && self._w3sPendingLiveUnits.has(item.creationNumber)) {
+            item._w3sLiveShadowDirty = true;
+            self._w3sPendingLiveUnits.delete(item.creationNumber);
+          }
           applyLiveObjectOverrideToUnit(self, item, curOverrides);
         }
         const res = origPush(...items);
@@ -5224,6 +5708,10 @@ void main() {
   // Wrap live unit & doodad mutations so UberSplats, Shadows, and Pathing update live (including Undo/Redo!)
   const origAddLiveUnit = proto.addLiveUnit;
   proto.addLiveUnit = function (spec) {
+    if (spec && typeof spec.creationNumber === "number") {
+      if (!this._w3sPendingLiveUnits) this._w3sPendingLiveUnits = new Set();
+      this._w3sPendingLiveUnits.add(spec.creationNumber);
+    }
     const res = origAddLiveUnit ? origAddLiveUnit.apply(this, arguments) : undefined;
     if (spec) {
       const loc = [spec.x, spec.y, spec.z || 0];
@@ -5247,6 +5735,7 @@ void main() {
     const res = origUpdateLiveUnit ? origUpdateLiveUnit.apply(this, arguments) : undefined;
 
     if (existing && existing.dooUnit) {
+      existing._w3sLiveShadowDirty = true;
       const newLoc = existing.dooUnit.location;
       updateUnitUberSplatLocation(this, creationNumber, newLoc[0], newLoc[1]);
       rebuildDynamicUnitShadowDecals(this);
@@ -5280,6 +5769,10 @@ void main() {
 
   const origAddLiveDoodad = proto.addLiveDoodad;
   proto.addLiveDoodad = function (spec) {
+    if (spec && typeof spec.creationNumber === "number") {
+      if (!this._w3sPendingLiveDoodads) this._w3sPendingLiveDoodads = new Set();
+      this._w3sPendingLiveDoodads.add(spec.creationNumber);
+    }
     const res = origAddLiveDoodad ? origAddLiveDoodad.apply(this, arguments) : undefined;
     if (spec) {
       const loc = [spec.x, spec.y, spec.z || 0];
@@ -5330,6 +5823,11 @@ void main() {
     const res = origUpdateLiveDoodad ? origUpdateLiveDoodad.apply(this, arguments) : undefined;
 
     if (existing && existing.dooDoodad) {
+      existing._w3sLiveShadowDirty = true;
+      const curOverrides = (this.viewer && this.viewer._w3sObjectOverrides) || window._w3sObjectOverrides || null;
+      const ov = findClientObjectOverride(curOverrides, existing.dooDoodad.id);
+      const row = existing.row || getRowCaseInsensitive(this.doodadsData, existing.dooDoodad.id);
+      applyDoodadVisualOverrides(this, existing, ov, row);
       const newLoc = existing.dooDoodad.location;
       rebuildDynamicUnitShadowDecals(this);
       const oldBox = oldDoo ? snapshotEntityFootprint(this, "doodad", oldDoo.id, [oldDoo.x, oldDoo.y, 0]) : null;
@@ -5483,7 +5981,9 @@ void main() {
         inst.setScene(this.worldScene);
         if (typeof inst.setSequenceLoopMode === "function") inst.setSequenceLoopMode(2);
         if (model.sequences && model.sequences.length > 0) {
-          let seqIdx = animProps.length > 0 ? pickRequiredStandSequenceIndex(model.sequences, animProps) : -1;
+          const ghostIsBldg = !!(spec && spec.isBuilding);
+          const ghostEffProps = resolveEffectiveUnitAnimProps(spec && spec.rawcode, animProps, ghostIsBldg, "", model.sequences);
+          let seqIdx = pickRequiredStandSequenceIndex(model.sequences, ghostEffProps);
           if (seqIdx < 0) {
             seqIdx = model.sequences.findIndex((s) => s && /^stand\b/i.test(s.name || ""));
           }
@@ -5603,14 +6103,36 @@ void main() {
   const origRenderShadows = proto.renderShadows;
   proto.renderShadows = function () {
     this.renderSplats();
+    const vo = this._w3sViewOpts;
+    if (vo && vo.showShadows === false) {
+      return;
+    }
     const gl = this.viewer.gl;
     gl.disable(gl.CULL_FACE);
     gl.enable(gl.DEPTH_TEST);
+    gl.enable(gl.POLYGON_OFFSET_FILL);
+    gl.polygonOffset(-2, -2);
+    // Ensure NPOT building/unit shadow BLPs (e.g. 9x9, 13x13, 18x18) use CLAMP_TO_EDGE + LINEAR in WebGL 1
+    if (this.shadowBatches) {
+      for (const batch of this.shadowBatches.values()) {
+        const tex = batch && batch.texture;
+        if (tex && tex.webglResource && !tex._w3sShadowTexConfigured) {
+          tex._w3sShadowTexConfigured = true;
+          gl.activeTexture(gl.TEXTURE1);
+          gl.bindTexture(gl.TEXTURE_2D, tex.webglResource);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        }
+      }
+    }
     if (this.viewer.shadowShader && this.viewer.shadowShader.uniforms) {
       this.viewer.webgl.useShader(this.viewer.shadowShader);
       setFogUniforms(gl, this.viewer.shadowShader.uniforms, this._w3sVisuals && this._w3sVisuals.fog);
     }
     origRenderShadows.apply(this, arguments);
+    gl.disable(gl.POLYGON_OFFSET_FILL);
   };
 
   const origRender = proto.render;
@@ -5618,33 +6140,55 @@ void main() {
     if (!this.anyReady) return;
     const ws = this.worldScene;
     const sky = this._w3sSkyDome;
+    const vo = this._w3sViewOpts;
+    const showSky = !vo || vo.showSky !== false;
+    const showFog = !vo || vo.showFog !== false;
     if (ws && ws.color && ws.color.length >= 4) {
-      const fog = this._w3sVisuals && this._w3sVisuals.fog;
-      if (sky && sky.active) {
+      const fog = showFog ? (this._w3sVisuals && this._w3sVisuals.fog) : null;
+      if (showSky && sky && sky.active) {
         ws.color[0] = 0.05; ws.color[1] = 0.05; ws.color[2] = 0.07; ws.color[3] = 1;
       } else if (fog && Array.isArray(fog.color) && fog.color.length >= 3) {
         ws.color[0] = fog.color[0]; ws.color[1] = fog.color[1]; ws.color[2] = fog.color[2]; ws.color[3] = 1;
+      } else {
+        ws.color[0] = 0.07; ws.color[1] = 0.08; ws.color[2] = 0.10; ws.color[3] = 1;
       }
     }
-    if (sky && sky.active && ws) {
+    if (showSky && sky && sky.active && ws) {
       ws.startFrame();
       sky.renderBehind();
       this.renderGround();
       this.renderCliffs();
       this.renderShadows();
+      this.renderPathingOverlay3D();
       ws.renderOpaque();
       this.renderWater();
       ws.renderTranslucent();
+      this.renderWeather3D();
       return;
     }
     if (typeof origRender === "function") {
-      return origRender.apply(this, arguments);
+      const r = origRender.apply(this, arguments);
+      this.renderPathingOverlay3D();
+      this.renderWeather3D();
+      return r;
     }
   };
 
   const origDie = proto.die;
   proto.die = function () {
     this._w3sDead = true;
+    if (this._w3sPathingOverlay3D) {
+      try { this._w3sPathingOverlay3D.dispose(); } catch {}
+      this._w3sPathingOverlay3D = null;
+    }
+    if (this._w3sWeather3D) {
+      try { this._w3sWeather3D.dispose(); } catch {}
+      this._w3sWeather3D = null;
+    }
+    if (this._w3sGroundHeightMap && this.viewer && this.viewer.gl) {
+      try { this.viewer.gl.deleteTexture(this._w3sGroundHeightMap); } catch {}
+      this._w3sGroundHeightMap = null;
+    }
     if (this._w3sSkyDome) {
       try { this._w3sSkyDome.dispose(); } catch {}
       this._w3sSkyDome = null;
@@ -5871,6 +6415,7 @@ void main() {
     }
     const res = await origReloadW3eTerrain.apply(this, arguments);
     initTerrainCullerForMap(this);
+    syncGroundHeightMapWithRaw(this);
     initCameraHeightFieldForMap(this);
     // Block O2: refresh live Boundary/Unplayable Area mask & shoreline waves after W3E reload
     this._w3sShadowWorkBuf = null;
@@ -5879,7 +6424,7 @@ void main() {
     return res;
   };
 
-  // Block O1 + O2 + O4: Keep culling bounds, Boundary shadow mask, shorelines & camera height field in sync
+  // Block O1 + O2 + O4 + F1: Keep culling bounds, RAW heightMap, Boundary shadow mask, shorelines, doodad slopes & camera height field in sync
   if (typeof proto.patchW3eCorners === "function") {
     const origPatchW3eCorners = proto.patchW3eCorners;
     proto.patchW3eCorners = function (patches, minX, maxX, minY, maxY, cliffsChanged) {
@@ -5910,7 +6455,9 @@ void main() {
         scheduleShorelineRebuild(this);
       }
       if (touchedHeight) {
+        syncGroundHeightMapWithRaw(this);
         scheduleCameraHeightFieldRebuild(this);
+        refreshDoodadSlopesInCellBox(this, minX, maxX, minY, maxY);
       }
       return res;
     };
@@ -5930,11 +6477,1211 @@ void main() {
       if (this._w3sShoreRecords && this._w3sShoreRecords.length > 0) {
         updateShorelineVisibility(this);
       }
+      if (this._w3sWeather3D && this._w3sShowWeather !== false) {
+        const dtSec = (this.viewer && Number.isFinite(this.viewer._w3sLastDtSec))
+          ? this.viewer._w3sLastDtSec
+          : (1 / 60);
+        this.updateWeather3D(dtSec);
+      }
     }
     if (this.anyReady && this._waterUvOffset && this._waterScrollRate) {
       this._waterUvOffset[0] = (this._waterUvOffset[0] + this._waterScrollRate[0] * (1 / 60)) % 1.0;
       this._waterUvOffset[1] = (this._waterUvOffset[1] + this._waterScrollRate[1] * (1 / 60)) % 1.0;
     }
+  };
+
+  // =========================================================================
+  // Block F1 Helpers:
+  //  - RAW + FINAL ground height texture (LUMINANCE_ALPHA FLOAT)
+  //  - Doodad world-axis scaling & authentic maxPitch/maxRoll slope alignment
+  //  - Authentic 3D GPU Weather Emitter driven by TerrainArt\Weather.slk
+  // =========================================================================
+  function syncGroundHeightMapWithRaw(map) {
+    if (!map || !map.viewer || !map.viewer.gl || !map.mapSize) return;
+    const w = map.mapSize[0] | 0;
+    const h = map.mapSize[1] | 0;
+    const rawArr = map.cachedCliffHeights;
+    const finArr = map.cachedCornerHeights;
+    if (w <= 0 || h <= 0 || !rawArr || !finArr || rawArr.length < w * h || finArr.length < w * h) return;
+
+    const count = w * h;
+    if (!map._w3sGroundHeightPacked || map._w3sGroundHeightPacked.length !== count * 2) {
+      map._w3sGroundHeightPacked = new Float32Array(count * 2);
+    }
+    const packed = map._w3sGroundHeightPacked;
+    for (let i = 0; i < count; i++) {
+      packed[i * 2] = rawArr[i];
+      packed[i * 2 + 1] = finArr[i];
+    }
+
+    const gl = map.viewer.gl;
+    if (!map._w3sGroundHeightMap) {
+      map._w3sGroundHeightMap = gl.createTexture();
+    }
+    gl.bindTexture(gl.TEXTURE_2D, map._w3sGroundHeightMap);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE_ALPHA, w, h, 0, gl.LUMINANCE_ALPHA, gl.FLOAT, packed);
+  }
+
+  function computeWorldAxisScale(sx, sy, sz, angleRad) {
+    const x = Number.isFinite(sx) ? sx : 1;
+    const y = Number.isFinite(sy) ? sy : 1;
+    const z = Number.isFinite(sz) ? sz : 1;
+    if (Math.abs(x - y) < 1e-6) return [x, y, z];
+    const theta = Number.isFinite(angleRad) ? angleRad : 0;
+    const c = Math.cos(theta);
+    const s = Math.sin(theta);
+    return [Math.hypot(x * c, y * s), Math.hypot(x * s, y * c), z];
+  }
+
+  function readDoodadTiltParam(ov, row, fieldName) {
+    const pascal = fieldName[0].toUpperCase() + fieldName.slice(1);
+    if (ov && typeof (ov[pascal] ?? ov[fieldName]) === "number" && Number.isFinite(ov[pascal] ?? ov[fieldName])) {
+      return ov[pascal] ?? ov[fieldName];
+    }
+    if (row) {
+      const s = readSlkStr(row, fieldName);
+      if (s !== "" && s !== "-" && s !== "_") {
+        const n = Number(s);
+        if (Number.isFinite(n)) return n;
+      }
+    }
+    return 0;
+  }
+
+  function sampleTerrainRawNormal(map, wx, wy) {
+    if (!map || !map.mapSize || !map.centerOffset || !map.cachedCliffHeights) {
+      return [0, 0, 1];
+    }
+    const w = map.mapSize[0] | 0;
+    const h = map.mapSize[1] | 0;
+    if (w < 2 || h < 2) return [0, 0, 1];
+    const gx = Math.round((wx - map.centerOffset[0]) / 128);
+    const gy = Math.round((wy - map.centerOffset[1]) / 128);
+    const cx = Math.max(0, Math.min(w - 1, gx));
+    const cy = Math.max(0, Math.min(h - 1, gy));
+    const at = (x, y) => {
+      const rx = Math.max(0, Math.min(w - 1, x));
+      const ry = Math.max(0, Math.min(h - 1, y));
+      return map.cachedCliffHeights[ry * w + rx];
+    };
+    const hL = at(cx - 1, cy);
+    const hR = at(cx + 1, cy);
+    const hD = at(cx, cy - 1);
+    const hU = at(cx, cy + 1);
+    const nx = hL - hR;
+    const ny = hD - hU;
+    const nz = 2.0;
+    const len = Math.hypot(nx, ny, nz) || 1;
+    return [nx / len, ny / len, nz / len];
+  }
+
+  function mulQuat(a, b) {
+    const ax = a[0], ay = a[1], az = a[2], aw = a[3];
+    const bx = b[0], by = b[1], bz = b[2], bw = b[3];
+    return [
+      aw * bx + ax * bw + ay * bz - az * by,
+      aw * by - ax * bz + ay * bw + az * bx,
+      aw * bz + ax * by - ay * bx + az * bw,
+      aw * bw - ax * bx - ay * by - az * bz
+    ];
+  }
+
+  function computeDoodadRotationQuat(nx, ny, nz, yawRad, maxPitch, maxRoll) {
+    const yaw = Number.isFinite(yawRad) ? yawRad : 0;
+    const halfYaw = yaw * 0.5;
+    const qYaw = [0, 0, Math.sin(halfYaw), Math.cos(halfYaw)];
+    const mp = Number.isFinite(maxPitch) ? maxPitch : 0;
+    const mr = Number.isFinite(maxRoll) ? maxRoll : 0;
+    if (mp === 0 && mr === 0) return qYaw;
+
+    const c = Math.cos(yaw);
+    const s = Math.sin(yaw);
+    const lx = nx * c + ny * s;
+    const ly = -nx * s + ny * c;
+    const lz = Math.max(0.001, Number.isFinite(nz) ? nz : 1);
+    const terrainPitch = Math.atan2(lx, lz);
+    const terrainRoll = Math.atan2(-ly, lz);
+
+    let pitch = 0;
+    if (mp < 0) pitch = mp;
+    else if (mp > 0) pitch = Math.max(-mp, Math.min(mp, terrainPitch));
+
+    let roll = 0;
+    if (mr < 0) roll = mr;
+    else if (mr > 0) roll = Math.max(-mr, Math.min(mr, terrainRoll));
+
+    if (Math.abs(pitch) < 1e-6 && Math.abs(roll) < 1e-6) return qYaw;
+
+    const hp = pitch * 0.5;
+    const hr = roll * 0.5;
+    const qPitch = [0, Math.sin(hp), 0, Math.cos(hp)];
+    const qRoll = [Math.sin(hr), 0, 0, Math.cos(hr)];
+    return mulQuat(mulQuat(qYaw, qPitch), qRoll);
+  }
+
+  function refreshDoodadSlopesInCellBox(map, minX, maxX, minY, maxY) {
+    if (!map || !Array.isArray(map.doodads) || map.doodads.length === 0 || !map.centerOffset) return;
+    const hasBounds = Number.isFinite(minX) && Number.isFinite(maxX) && Number.isFinite(minY) && Number.isFinite(maxY);
+    const wx0 = hasBounds ? map.centerOffset[0] + (minX - 2) * 128 : -Infinity;
+    const wx1 = hasBounds ? map.centerOffset[0] + (maxX + 2) * 128 : Infinity;
+    const wy0 = hasBounds ? map.centerOffset[1] + (minY - 2) * 128 : -Infinity;
+    const wy1 = hasBounds ? map.centerOffset[1] + (maxY + 2) * 128 : Infinity;
+    const curOverrides = (map.viewer && map.viewer._w3sObjectOverrides) || window._w3sObjectOverrides || null;
+    for (let i = 0; i < map.doodads.length; i++) {
+      const d = map.doodads[i];
+      if (!d || !d.dooDoodad || !d.dooDoodad.location) continue;
+      const loc = d.dooDoodad.location;
+      if (loc[0] < wx0 || loc[0] > wx1 || loc[1] < wy0 || loc[1] > wy1) continue;
+      const ov = findClientObjectOverride(curOverrides, d.dooDoodad.id);
+      const row = d.row || getRowCaseInsensitive(map.doodadsData, d.dooDoodad.id);
+      const mp = readDoodadTiltParam(ov, row, "maxPitch");
+      const mr = readDoodadTiltParam(ov, row, "maxRoll");
+      if (mp > 0 || mr > 0) {
+        applyDoodadVisualOverrides(map, d, ov, row);
+      }
+    }
+  }
+
+  if (typeof window !== "undefined") {
+    window.W3StudioDoodadMath = {
+      computeWorldAxisScale,
+      computeDoodadRotationQuat,
+      sampleTerrainRawNormal
+    };
+  }
+
+  // --- Data-Driven Weather.slk Parser & GPU Particle Emitter (Zero Simulation) ---
+  function parseSlkRawText(slkText) {
+    // Pure SYLK parser fallback when MappedData constructor is not passed (e.g. Node.js unit tests)
+    const grid = new Map();
+    let curY = 1;
+    let curX = 1;
+    const lines = String(slkText || "").split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (!line || line[0] !== "C") continue;
+      const parts = line.split(";");
+      let val;
+      for (let j = 1; j < parts.length; j++) {
+        const tok = parts[j];
+        if (!tok) continue;
+        const ch = tok[0];
+        if (ch === "Y") curY = parseInt(tok.slice(1), 10) || curY;
+        else if (ch === "X") curX = parseInt(tok.slice(1), 10) || curX;
+        else if (ch === "K") {
+          let raw = tok.slice(1);
+          if (raw.length >= 2 && raw[0] === "\"" && raw[raw.length - 1] === "\"") {
+            raw = raw.slice(1, -1);
+          }
+          val = raw;
+        }
+      }
+      if (val !== undefined) {
+        let row = grid.get(curY);
+        if (!row) { row = new Map(); grid.set(curY, row); }
+        row.set(curX, val);
+      }
+    }
+    const headerRow = grid.get(1);
+    const rows = [];
+    if (!headerRow) return rows;
+    const headers = new Map();
+    for (const [colIdx, name] of headerRow.entries()) {
+      headers.set(colIdx, String(name).trim().toLowerCase());
+    }
+    for (const [y, rowMap] of grid.entries()) {
+      if (y === 1) continue;
+      const obj = {};
+      for (const [colIdx, cellVal] of rowMap.entries()) {
+        const key = headers.get(colIdx);
+        if (key) obj[key] = cellVal;
+      }
+      rows.push(obj);
+    }
+    return rows;
+  }
+
+  function parseWeatherSlkTable(slkText, MappedDataCtor) {
+    const defs = new Map();
+    const defsLower = new Map();
+    if (!slkText) return { exact: defs, lower: defsLower };
+
+    const rawRows = [];
+    if (typeof MappedDataCtor === "function") {
+      try {
+        const tbl = new MappedDataCtor();
+        tbl.load(slkText);
+        for (const key of Object.keys(tbl.map || {})) {
+          const r = tbl.getRow(key);
+          if (!r || !r.map) continue;
+          rawRows.push(r.map);
+        }
+      } catch {}
+    }
+    if (rawRows.length === 0) {
+      rawRows.push(...parseSlkRawText(slkText));
+    }
+
+    const strVal = (m, k) => {
+      const v = m[k] !== undefined ? m[k] : m[k.toLowerCase()];
+      if (v === undefined || v === null) return "";
+      const s = String(v).trim();
+      return (s === "" || s === "-") ? "" : s;
+    };
+    const numVal = (m, k, fb) => {
+      const s = strVal(m, k);
+      if (!s) return fb;
+      const n = Number(s);
+      return Number.isFinite(n) ? n : fb;
+    };
+    const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
+
+    for (let i = 0; i < rawRows.length; i++) {
+      const m = rawRows[i];
+      const id = strVal(m, "effectid");
+      const dir = strVal(m, "texdir");
+      const file = strVal(m, "texfile");
+      if (!id || !dir || !file || id.toLowerCase() === "effectid") continue;
+      const amb = strVal(m, "ambientsound");
+      const def = {
+        id,
+        texture: `${dir.replace(/\//g, "\\")}\\${file}.blp`,
+        additive: numVal(m, "alphamode", 0) === 1,
+        useFog: numVal(m, "usefog", 0) === 1,
+        height: numVal(m, "height", 0),
+        angx: numVal(m, "angx", 0),
+        angy: numVal(m, "angy", 0),
+        lifespan: Math.max(0.01, numVal(m, "lifespan", 1)),
+        particles: Math.max(0, numVal(m, "particles", 0)),
+        veloc: numVal(m, "veloc", 0),
+        accel: numVal(m, "accel", 0),
+        variance: numVal(m, "var", 0),
+        lati: numVal(m, "lati", 0),
+        head: numVal(m, "head", 0) === 1,
+        tail: numVal(m, "tail", 0) === 1,
+        taillen: numVal(m, "taillen", 0),
+        texRows: Math.max(1, numVal(m, "texr", 1)),
+        texCols: Math.max(1, numVal(m, "texc", 1)),
+        uvStart: numVal(m, "huvstart", 0),
+        uvMid: numVal(m, "huvmid", 0),
+        uvEnd: numVal(m, "huvend", 0),
+        midTime: clamp01(numVal(m, "midtime", 0.5)),
+        colorStart: [numVal(m, "redstart", 255), numVal(m, "greenstart", 255), numVal(m, "bluestart", 255)],
+        colorMid: [numVal(m, "redmid", 255), numVal(m, "greenmid", 255), numVal(m, "bluemid", 255)],
+        colorEnd: [numVal(m, "redend", 255), numVal(m, "greenend", 255), numVal(m, "blueend", 255)],
+        alphaStart: numVal(m, "alphastart", 255),
+        alphaMid: numVal(m, "alphamid", 255),
+        alphaEnd: numVal(m, "alphaend", 255),
+        scaleStart: numVal(m, "scalestart", 1),
+        scaleMid: numVal(m, "scalemid", 1),
+        scaleEnd: numVal(m, "scaleend", 1),
+        ambientSound: (!amb || amb === "_") ? null : amb
+      };
+      defs.set(id, def);
+      defsLower.set(id.toLowerCase(), def);
+    }
+    return { exact: defs, lower: defsLower };
+  }
+
+  if (typeof window !== "undefined") {
+    window.W3StudioParseWeatherSlk = parseWeatherSlkTable;
+  }
+
+  const WEATHER_VS = `
+attribute vec3 aBirth;
+attribute vec3 aVel;
+attribute vec2 aTime;
+attribute vec2 aCorner;
+uniform mat4 uViewProj;
+uniform float uNow;
+uniform float uAccel;
+uniform float uMid;
+uniform vec3 uColor0;
+uniform vec3 uColor1;
+uniform vec3 uColor2;
+uniform vec3 uAlpha;
+uniform vec3 uScale;
+uniform vec3 uFrame;
+uniform vec2 uAtlas;
+uniform float uTail;
+uniform float uTailLen;
+uniform vec3 uCamPos;
+uniform vec3 uCamRight;
+uniform vec3 uCamUp;
+varying vec2 vUv;
+varying vec4 vColor;
+varying float v_fogDepth;
+
+float ramp(vec3 k, float t) {
+  if (t <= uMid) return k.x + (k.y - k.x) * (uMid > 0.0 ? t / uMid : 1.0);
+  return k.y + (k.z - k.y) * (uMid < 1.0 ? (t - uMid) / (1.0 - uMid) : 1.0);
+}
+
+void main() {
+  float age = uNow - aTime.x;
+  float t = age / aTime.y;
+  float alpha = ramp(uAlpha, t);
+  float scale = ramp(uScale, t);
+  if (age < 0.0 || age >= aTime.y || alpha <= 0.002 || scale <= 0.0) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    vUv = vec2(0.0);
+    vColor = vec4(0.0);
+    v_fogDepth = 0.0;
+    return;
+  }
+  vec3 vel = aVel + vec3(0.0, 0.0, uAccel * age);
+  vec3 c = aBirth + aVel * age + vec3(0.0, 0.0, 0.5 * uAccel * age * age);
+  vec3 along;
+  vec3 side;
+  if (uTail > 0.5) {
+    float sp = length(vel);
+    vec3 dir = sp > 0.0 ? vel / sp : vec3(0.0);
+    along = dir * (uTailLen * 0.5);
+    c -= along;
+    vec3 n = cross(dir, c - uCamPos);
+    float nl = length(n);
+    side = (nl > 0.0 ? n / nl : n) * scale;
+  } else {
+    along = uCamUp * scale;
+    side = uCamRight * scale;
+  }
+  vec2 cell = vec2(1.0) / uAtlas;
+  float frames = uAtlas.x * uAtlas.y;
+  float f = frames > 1.0 ? clamp(floor(ramp(uFrame, t) + 0.5), 0.0, frames - 1.0) : 0.0;
+  vec2 origin = vec2(mod(f, uAtlas.x), floor(f / uAtlas.x)) * cell;
+  vUv = origin + cell * vec2(aCorner.x * 0.5 + 0.5, 0.5 - aCorner.y * 0.5);
+  vColor = vec4(
+    ramp(vec3(uColor0.r, uColor1.r, uColor2.r), t),
+    ramp(vec3(uColor0.g, uColor1.g, uColor2.g), t),
+    ramp(vec3(uColor0.b, uColor1.b, uColor2.b), t),
+    alpha
+  );
+  gl_Position = uViewProj * vec4(c + side * aCorner.x + along * aCorner.y, 1.0);
+  v_fogDepth = gl_Position.w;
+}
+`;
+
+  const WEATHER_FS = `${GL_PREC}
+uniform sampler2D uTex;
+uniform float uUseFog;
+varying vec2 vUv;
+varying vec4 vColor;
+${FOG_FS_BLOCK}
+void main() {
+  vec4 tex = texture2D(uTex, vUv);
+  vec4 c = tex * vColor;
+  if (c.a < 0.004) discard;
+  if (uUseFog > 0.5) {
+    c.rgb = applyW3Fog(c.rgb);
+  }
+  gl_FragColor = c;
+}
+`;
+
+  const WEATHER_STRIDE = 8;
+  const WEATHER_VERTS = 6;
+  const WEATHER_CORNERS = [-1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1];
+  const WEATHER_MAX_PARTICLES = 18000;
+  const WEATHER_CLOCK_WRAP = 2048;
+
+  class WeatherOverlay3D {
+    constructor(map) {
+      this.map = map;
+      this.gl = map.viewer.gl;
+      const gl = this.gl;
+      this.maxAttribs = gl.getParameter(gl.MAX_VERTEX_ATTRIBS) || 8;
+      this.program = this._compile(WEATHER_VS, WEATHER_FS);
+      this.aBirth = gl.getAttribLocation(this.program, "aBirth");
+      this.aVel = gl.getAttribLocation(this.program, "aVel");
+      this.aTime = gl.getAttribLocation(this.program, "aTime");
+      this.aCorner = gl.getAttribLocation(this.program, "aCorner");
+      this.u = {};
+      for (const name of [
+        "uViewProj", "uTex", "uNow", "uAccel", "uMid",
+        "uColor0", "uColor1", "uColor2", "uAlpha", "uScale",
+        "uFrame", "uAtlas", "uTail", "uTailLen",
+        "uCamPos", "uCamRight", "uCamUp",
+        "uUseFog", "u_fogColor", "u_fogRange", "u_fogStyle"
+      ]) {
+        this.u[name] = gl.getUniformLocation(this.program, name);
+      }
+      this.cornerBuf = gl.createBuffer();
+      this.cornerCap = 0;
+      this.effects = [];
+      this.textures = new Map();
+      this.clock = 0;
+      this.live = 0;
+      this.disposed = false;
+    }
+
+    _compile(vsSrc, fsSrc) {
+      const gl = this.gl;
+      const compile = (type, src) => {
+        const sh = gl.createShader(type);
+        gl.shaderSource(sh, src);
+        gl.compileShader(sh);
+        if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+          const log = gl.getShaderInfoLog(sh);
+          gl.deleteShader(sh);
+          throw new Error("Weather3D shader compile error: " + log);
+        }
+        return sh;
+      };
+      const prog = gl.createProgram();
+      const vs = compile(gl.VERTEX_SHADER, vsSrc);
+      const fs = compile(gl.FRAGMENT_SHADER, fsSrc);
+      gl.attachShader(prog, vs);
+      gl.attachShader(prog, fs);
+      gl.linkProgram(prog);
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
+      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+        const log = gl.getProgramInfoLog(prog);
+        gl.deleteProgram(prog);
+        throw new Error("Weather3D program link error: " + log);
+      }
+      return prog;
+    }
+
+    clearEffects() {
+      const gl = this.gl;
+      for (let i = 0; i < this.effects.length; i++) {
+        if (this.effects[i].buf) gl.deleteBuffer(this.effects[i].buf);
+      }
+      this.effects.length = 0;
+      this.live = 0;
+    }
+
+    setEffects(entries) {
+      this.clearEffects();
+      const gl = this.gl;
+      for (let i = 0; i < entries.length; i++) {
+        const item = entries[i];
+        if (!item || !item.def || !item.area) continue;
+        const cap = Math.max(64, Math.min(2048, item.def.particles || 256));
+        const eff = {
+          def: item.def,
+          area: item.area,
+          count: 0,
+          cap,
+          birth: new Float64Array(cap),
+          life: new Float32Array(cap),
+          data: new Float32Array(cap * WEATHER_VERTS * WEATHER_STRIDE),
+          buf: gl.createBuffer(),
+          glCap: 0,
+          dirtyLo: cap,
+          dirtyHi: -1
+        };
+        this.effects.push(eff);
+        this._requestTexture(item.def.texture);
+      }
+    }
+
+    _requestTexture(texPath) {
+      if (!texPath || this.textures.has(texPath)) return;
+      const entry = { texObj: null, configured: false };
+      this.textures.set(texPath, entry);
+      if (this.map && typeof this.map.load === "function") {
+        this.map.load(texPath).then((loaded) => {
+          if (this.disposed) return;
+          if (loaded) entry.texObj = loaded;
+        }).catch(() => {});
+      }
+    }
+
+    _grow(e) {
+      const cap = e.cap * 2;
+      const birth = new Float64Array(cap);
+      const life = new Float32Array(cap);
+      const data = new Float32Array(cap * WEATHER_VERTS * WEATHER_STRIDE);
+      birth.set(e.birth);
+      life.set(e.life);
+      data.set(e.data);
+      e.birth = birth;
+      e.life = life;
+      e.data = data;
+      e.cap = cap;
+    }
+
+    _touch(e, i) {
+      if (i < e.dirtyLo) e.dirtyLo = i;
+      if (i > e.dirtyHi) e.dirtyHi = i;
+    }
+
+    _spawn(e, i, birth, minX, maxX, minY, maxY) {
+      const def = e.def;
+      const x = minX + Math.random() * (maxX - minX);
+      const y = minY + Math.random() * (maxY - minY);
+      const groundZ = typeof this.map.heightAt === "function" ? this.map.heightAt(x, y) : 0;
+      const z = groundZ + def.height;
+
+      const speed = Math.abs(def.veloc) * (1 + (Math.random() * 2 - 1) * def.variance);
+      const sign = def.veloc < 0 ? -1 : 1;
+      let vx = speed * Math.tan((def.angx * Math.PI) / 180);
+      let vy = speed * Math.tan((def.angy * Math.PI) / 180);
+      if (def.lati > 0) {
+        const t = Math.random() * ((def.lati * Math.PI) / 180);
+        const a = Math.random() * Math.PI * 2;
+        vx += speed * Math.tan(t) * Math.cos(a);
+        vy += speed * Math.tan(t) * Math.sin(a);
+      }
+      const vz = sign * speed;
+
+      e.birth[i] = birth;
+      e.life[i] = def.lifespan;
+      const d = e.data;
+      for (let v = 0, o = i * WEATHER_VERTS * WEATHER_STRIDE; v < WEATHER_VERTS; v++, o += WEATHER_STRIDE) {
+        d[o] = x; d[o + 1] = y; d[o + 2] = z;
+        d[o + 3] = vx; d[o + 4] = vy; d[o + 5] = vz;
+        d[o + 6] = birth; d[o + 7] = def.lifespan;
+      }
+      this._touch(e, i);
+    }
+
+    _rebase() {
+      const by = this.clock - 16;
+      this.clock -= by;
+      for (let k = 0; k < this.effects.length; k++) {
+        const e = this.effects[k];
+        for (let i = 0; i < e.count; i++) {
+          const b = (e.birth[i] -= by);
+          for (let v = 0, o = i * WEATHER_VERTS * WEATHER_STRIDE + 6; v < WEATHER_VERTS; v++, o += WEATHER_STRIDE) {
+            e.data[o] = b;
+          }
+        }
+        if (e.count > 0) {
+          e.dirtyLo = 0;
+          e.dirtyHi = e.count - 1;
+        }
+      }
+    }
+
+    update(dtSec, targetX, targetY, distance) {
+      if (this.disposed || this.effects.length === 0 || dtSec <= 0) return;
+      const dt = Math.min(0.1, dtSec);
+      this.clock += dt;
+      if (this.clock > WEATHER_CLOCK_WRAP) this._rebase();
+      const now = this.clock;
+      const span = Math.max(2500, (distance || 1650) * 2.6);
+      const halfSpan = span * 0.5;
+
+      for (let k = 0; k < this.effects.length; k++) {
+        const e = this.effects[k];
+        const def = e.def;
+        const minX = Math.max(e.area.minX, targetX - halfSpan);
+        const maxX = Math.min(e.area.maxX, targetX + halfSpan);
+        const minY = Math.max(e.area.minY, targetY - halfSpan);
+        const maxY = Math.min(e.area.maxY, targetY + halfSpan);
+        const canSpawn = maxX > minX && maxY > minY;
+
+        for (let i = e.count - 1; i >= 0; i--) {
+          if (now - e.birth[i] < e.life[i]) continue;
+          if (canSpawn) {
+            this._spawn(e, i, now, minX, maxX, minY, maxY);
+            continue;
+          }
+          const last = --e.count;
+          this.live--;
+          if (i !== last) {
+            e.birth[i] = e.birth[last];
+            e.life[i] = e.life[last];
+            const n = WEATHER_VERTS * WEATHER_STRIDE;
+            e.data.copyWithin(i * n, last * n, last * n + n);
+            this._touch(e, i);
+          }
+        }
+
+        if (!canSpawn || def.particles <= 0) continue;
+        const want = Math.min(def.particles, WEATHER_MAX_PARTICLES - (this.live - e.count));
+        const perSec = def.particles / def.lifespan;
+        const budget = Math.min(want - e.count, Math.ceil(perSec * dt) + 2);
+        for (let b = 0; b < budget; b++) {
+          if (e.count === e.cap) this._grow(e);
+          this._spawn(e, e.count, now - Math.random() * def.lifespan, minX, maxX, minY, maxY);
+          e.count++;
+          this.live++;
+        }
+      }
+    }
+
+    _upload(e) {
+      const gl = this.gl;
+      const n = WEATHER_VERTS * WEATHER_STRIDE;
+      gl.bindBuffer(gl.ARRAY_BUFFER, e.buf);
+      if (e.glCap < e.cap) {
+        gl.bufferData(gl.ARRAY_BUFFER, e.data, gl.DYNAMIC_DRAW);
+        e.glCap = e.cap;
+      } else if (e.dirtyHi >= e.dirtyLo) {
+        gl.bufferSubData(gl.ARRAY_BUFFER, e.dirtyLo * n * 4, e.data.subarray(e.dirtyLo * n, (e.dirtyHi + 1) * n));
+      }
+      e.dirtyLo = e.cap;
+      e.dirtyHi = -1;
+    }
+
+    render(camera, fog) {
+      if (this.disposed || this.effects.length === 0 || !camera) return;
+      let most = 0;
+      for (let i = 0; i < this.effects.length; i++) {
+        if (this.effects[i].count > most) most = this.effects[i].count;
+      }
+      if (most === 0) return;
+
+      const gl = this.gl;
+      const tracker = installGlPipelineStateTracker(gl);
+      const savedPipeline = tracker ? tracker.save() : null;
+      const prevProgram = gl.getParameter(gl.CURRENT_PROGRAM);
+      const prevArrayBuf = gl.getParameter(gl.ARRAY_BUFFER_BINDING);
+      const prevActiveTex = gl.getParameter(gl.ACTIVE_TEXTURE);
+      gl.activeTexture(gl.TEXTURE0);
+      const prevTex0 = gl.getParameter(gl.TEXTURE_BINDING_2D);
+      const prevAttribEnabled = new Array(this.maxAttribs);
+      for (let i = 0; i < this.maxAttribs; i++) {
+        prevAttribEnabled[i] = gl.getVertexAttrib(i, gl.VERTEX_ATTRIB_ARRAY_ENABLED);
+      }
+
+      gl.useProgram(this.program);
+      gl.enable(gl.BLEND);
+      gl.enable(gl.DEPTH_TEST);
+      gl.depthFunc(gl.LEQUAL);
+      gl.depthMask(false);
+      gl.disable(gl.CULL_FACE);
+
+      const mine = [this.aBirth, this.aVel, this.aTime, this.aCorner];
+      for (let i = 0; i < this.maxAttribs; i++) {
+        if (mine.indexOf(i) < 0) gl.disableVertexAttribArray(i);
+      }
+      for (let i = 0; i < mine.length; i++) {
+        if (mine[i] >= 0) gl.enableVertexAttribArray(mine[i]);
+      }
+
+      const V = camera.viewMatrix;
+      const camPos = camera.location || [0, 0, 1000];
+      const camRight = V ? [V[0], V[4], V[8]] : [1, 0, 0];
+      const camUp = V ? [V[1], V[5], V[9]] : [0, 1, 0];
+      const u = this.u;
+      gl.uniformMatrix4fv(u.uViewProj, false, camera.viewProjectionMatrix);
+      gl.uniform1i(u.uTex, 0);
+      gl.uniform1f(u.uNow, this.clock);
+      gl.uniform3f(u.uCamPos, camPos[0], camPos[1], camPos[2]);
+      gl.uniform3f(u.uCamRight, camRight[0], camRight[1], camRight[2]);
+      gl.uniform3f(u.uCamUp, camUp[0], camUp[1], camUp[2]);
+      setFogUniforms(gl, u, fog);
+
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.cornerBuf);
+      if (most > this.cornerCap) {
+        let cap = Math.max(256, this.cornerCap);
+        while (cap < most) cap *= 2;
+        const corners = new Float32Array(cap * WEATHER_CORNERS.length);
+        for (let i = 0; i < cap; i++) corners.set(WEATHER_CORNERS, i * WEATHER_CORNERS.length);
+        gl.bufferData(gl.ARRAY_BUFFER, corners, gl.STATIC_DRAW);
+        this.cornerCap = cap;
+      }
+      gl.vertexAttribPointer(this.aCorner, 2, gl.FLOAT, false, 0, 0);
+
+      const strideBytes = WEATHER_STRIDE * 4;
+      for (let k = 0; k < this.effects.length; k++) {
+        const e = this.effects[k];
+        if (!e.count) continue;
+        const def = e.def;
+        const tEntry = this.textures.get(def.texture);
+        const glTex = tEntry && tEntry.texObj && tEntry.texObj.webglResource;
+        if (!glTex) continue;
+
+        gl.bindTexture(gl.TEXTURE_2D, glTex);
+        if (!tEntry.configured) {
+          tEntry.configured = true;
+          // No mipmaps + CLAMP_TO_EDGE: preserves crisp 2px snow/rain sprites and atlas cell borders
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        }
+
+        if (def.additive) gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+        else gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+
+        gl.uniform1f(u.uAccel, def.accel);
+        gl.uniform1f(u.uMid, def.midTime);
+        gl.uniform3f(u.uColor0, def.colorStart[0] / 255, def.colorStart[1] / 255, def.colorStart[2] / 255);
+        gl.uniform3f(u.uColor1, def.colorMid[0] / 255, def.colorMid[1] / 255, def.colorMid[2] / 255);
+        gl.uniform3f(u.uColor2, def.colorEnd[0] / 255, def.colorEnd[1] / 255, def.colorEnd[2] / 255);
+        gl.uniform3f(u.uAlpha, def.alphaStart / 255, def.alphaMid / 255, def.alphaEnd / 255);
+        gl.uniform3f(u.uScale, def.scaleStart, def.scaleMid, def.scaleEnd);
+        gl.uniform3f(u.uFrame, def.uvStart, def.uvMid, def.uvEnd);
+        gl.uniform2f(u.uAtlas, def.texCols, def.texRows);
+        gl.uniform1f(u.uTail, def.tail ? 1 : 0);
+        gl.uniform1f(u.uTailLen, Math.abs(def.veloc) * def.taillen);
+        gl.uniform1f(u.uUseFog, (def.useFog && !def.additive) ? 1 : 0);
+
+        this._upload(e);
+        gl.vertexAttribPointer(this.aBirth, 3, gl.FLOAT, false, strideBytes, 0);
+        gl.vertexAttribPointer(this.aVel, 3, gl.FLOAT, false, strideBytes, 12);
+        gl.vertexAttribPointer(this.aTime, 2, gl.FLOAT, false, strideBytes, 24);
+        gl.drawArrays(gl.TRIANGLES, 0, e.count * WEATHER_VERTS);
+      }
+
+      gl.bindTexture(gl.TEXTURE_2D, prevTex0);
+      gl.activeTexture(prevActiveTex);
+      gl.useProgram(prevProgram);
+      gl.bindBuffer(gl.ARRAY_BUFFER, prevArrayBuf);
+      if (tracker && savedPipeline) {
+        tracker.restore(savedPipeline);
+      } else {
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        gl.depthMask(true);
+      }
+      for (let i = 0; i < this.maxAttribs; i++) {
+        if (prevAttribEnabled[i]) gl.enableVertexAttribArray(i);
+        else gl.disableVertexAttribArray(i);
+      }
+      if (this.map && this.map.viewer && this.map.viewer.webgl) {
+        this.map.viewer.webgl.currentShader = null;
+      }
+    }
+
+    dispose() {
+      if (this.disposed) return;
+      this.disposed = true;
+      this.clearEffects();
+      const gl = this.gl;
+      if (this.cornerBuf) gl.deleteBuffer(this.cornerBuf);
+      if (this.program) gl.deleteProgram(this.program);
+      this.textures.clear();
+    }
+  }
+
+  proto.syncWeatherEffects = function (showWeather, weatherOverride, regionsList) {
+    this._w3sShowWeather = showWeather !== false;
+    this._w3sWeatherOverride = typeof weatherOverride === "string" ? weatherOverride.trim() : "";
+    if (Array.isArray(regionsList)) {
+      this._w3sW3rRegions = regionsList;
+    }
+    const viewer = this.viewer;
+    if (!viewer || !viewer.gl || !this.centerOffset || !this.mapSize) return;
+
+    const applyNow = () => {
+      if (this._w3sDead) return;
+      const registry = viewer._w3sWeatherDefs;
+      if (!registry || !registry.exact || registry.exact.size === 0) return;
+      if (!this._w3sWeather3D) {
+        try {
+          this._w3sWeather3D = new WeatherOverlay3D(this);
+        } catch (err) {
+          console.warn("[W3Studio Fixes] WeatherOverlay3D init failed:", err);
+          return;
+        }
+      }
+      if (!this._w3sShowWeather) {
+        this._w3sWeather3D.clearEffects();
+        return;
+      }
+
+      const lookupDef = (code) => {
+        const clean = String(code || "").trim();
+        if (!clean) return null;
+        return registry.exact.get(clean) || registry.lower.get(clean.toLowerCase()) || null;
+      };
+
+      const ox = this.centerOffset[0];
+      const oy = this.centerOffset[1];
+      const fullArea = {
+        minX: ox,
+        minY: oy,
+        maxX: ox + (this.mapSize[0] - 1) * 128,
+        maxY: oy + (this.mapSize[1] - 1) * 128
+      };
+
+      const active = [];
+      const globalCode = this._w3sWeatherOverride || (this._w3sVisuals && this._w3sVisuals.globalWeather) || "";
+      const globalDef = lookupDef(globalCode);
+      if (globalDef) {
+        active.push({ def: globalDef, area: fullArea });
+      }
+
+      const regs = Array.isArray(this._w3sW3rRegions) ? this._w3sW3rRegions : [];
+      for (let i = 0; i < regs.length; i++) {
+        const r = regs[i];
+        if (!r) continue;
+        let code = r.weatherCode || "";
+        if (!code && typeof r.weatherId === "number" && r.weatherId !== 0) {
+          const w0 = r.weatherId & 0xff;
+          const w1 = (r.weatherId >> 8) & 0xff;
+          const w2 = (r.weatherId >> 16) & 0xff;
+          const w3 = (r.weatherId >> 24) & 0xff;
+          if (w0 >= 32 && w0 <= 126 && w1 >= 32 && w1 <= 126 && w2 >= 32 && w2 <= 126 && w3 >= 32 && w3 <= 126) {
+            code = String.fromCharCode(w0, w1, w2, w3);
+          }
+        }
+        const rDef = lookupDef(code);
+        if (!rDef) continue;
+        const minX = Math.min(r.left, r.right);
+        const maxX = Math.max(r.left, r.right);
+        const minY = Math.min(r.bottom, r.top);
+        const maxY = Math.max(r.bottom, r.top);
+        if (maxX > minX && maxY > minY) {
+          active.push({ def: rDef, area: { minX, minY, maxX, maxY } });
+        }
+      }
+
+      this._w3sWeather3D.setEffects(active);
+      if (active.length > 0 && typeof window._w3sPulseRender === "function") {
+        window._w3sPulseRender(20);
+      }
+    };
+
+    if (viewer._w3sWeatherDefs) {
+      applyNow();
+    } else {
+      ensureExtraBaseFiles(viewer).then(applyNow).catch(() => {});
+    }
+  };
+
+  proto.updateWeather3D = function (dtSec) {
+    if (!this._w3sWeather3D || !this._w3sShowWeather || this._w3sWeather3D.effects.length === 0) return;
+    const cs = window.__w3sCameraState;
+    let tx = 0, ty = 0, dist = 1650;
+    if (cs && Array.isArray(cs.target)) {
+      tx = cs.target[0] || 0;
+      ty = cs.target[1] || 0;
+      dist = cs.distance || 1650;
+    } else if (this.worldScene && this.worldScene.camera && this.worldScene.camera.location) {
+      tx = this.worldScene.camera.location[0] || 0;
+      ty = this.worldScene.camera.location[1] || 0;
+    }
+    this._w3sWeather3D.update(dtSec, tx, ty, dist);
+  };
+
+  proto.renderWeather3D = function () {
+    if (!this._w3sWeather3D || !this._w3sShowWeather || !this.worldScene || !this.worldScene.camera) return;
+    const vo = this._w3sViewOpts;
+    const fog = (!vo || vo.showFog !== false) ? (this._w3sVisuals && this._w3sVisuals.fog) : null;
+    this._w3sWeather3D.render(this.worldScene.camera, fog);
+  };
+
+  // =========================================================================
+  // Block F2: Authentic WE 1.27b Coplanar 3D Pathing Overlay (P), View Options,
+  //           and Live Reload of Baked war3map.shd
+  // =========================================================================
+  const PATHING_3D_VS = `
+uniform mat4 u_VP;
+uniform sampler2D u_heightMap;
+uniform vec2 u_offset;
+uniform vec2 u_size;
+attribute vec2 a_cellCorner;
+varying vec2 v_mapUv;
+void main() {
+  vec2 heightUv = (a_cellCorner + vec2(0.5)) / (u_size + vec2(1.0));
+  float height = texture2D(u_heightMap, heightUv).a * 128.0;
+  vec2 worldXY = a_cellCorner * 128.0 + u_offset;
+  v_mapUv = a_cellCorner / u_size;
+  gl_Position = u_VP * vec4(worldXY, height + 2.2, 1.0);
+}
+`;
+
+  const PATHING_3D_FS = `${GL_PREC}
+uniform sampler2D u_wpmTex;
+uniform vec2 u_wpmSize;
+varying vec2 v_mapUv;
+
+void main() {
+  if (v_mapUv.x < 0.0 || v_mapUv.x > 1.0 || v_mapUv.y < 0.0 || v_mapUv.y > 1.0) discard;
+  float raw = floor(texture2D(u_wpmTex, v_mapUv).a * 255.0 + 0.5);
+  // Decode war3map.wpm authentic WC3 bitmask (exact World Editor 1.27b P-overlay colors):
+  // 0x02 = No Walk, 0x04 = No Fly, 0x08 = No Build, 0x20 = Blight
+  float noWalk  = mod(floor(raw / 2.0), 2.0);
+  float noFly   = mod(floor(raw / 4.0), 2.0);
+  float noBuild = mod(floor(raw / 8.0), 2.0);
+  float blight  = mod(floor(raw / 32.0), 2.0);
+
+  vec3 col = vec3(0.0);
+  float alpha = 0.0;
+  if (noWalk > 0.5 && noFly > 0.5 && noBuild > 0.5) {
+    col = vec3(0.95, 0.25, 0.90); // Magenta: unwalkable + unflyable + unbuildable
+    alpha = 0.54;
+  } else if (noWalk > 0.5 && noBuild > 0.5) {
+    col = vec3(0.95, 0.22, 0.35); // Pink/Red: unwalkable + unbuildable (cliffs, trees, buildings)
+    alpha = 0.50;
+  } else if (noWalk > 0.5) {
+    col = vec3(0.20, 0.48, 0.98); // Blue: unwalkable water
+    alpha = 0.48;
+  } else if (noFly > 0.5) {
+    col = vec3(0.15, 0.85, 0.92); // Cyan: unflyable
+    alpha = 0.46;
+  } else if (noBuild > 0.5) {
+    col = vec3(0.95, 0.95, 0.95); // White: walkable but unbuildable
+    alpha = 0.42;
+  } else if (blight > 0.5) {
+    col = vec3(0.25, 0.85, 0.35); // Green: blight
+    alpha = 0.34;
+  } else {
+    discard;
+  }
+
+  // Subtle 32-unit subcell gridline matching World Editor pathing cells
+  vec2 subFrac = fract(v_mapUv * u_wpmSize);
+  float border = step(subFrac.x, 0.06) + step(0.94, subFrac.x) + step(subFrac.y, 0.06) + step(0.94, subFrac.y);
+  col = mix(col, col * 0.72, clamp(border, 0.0, 1.0) * 0.45);
+  gl_FragColor = vec4(col, alpha);
+}
+`;
+
+  class PathingOverlay3D {
+    constructor(map) {
+      this.map = map;
+      this.gl = map.viewer.gl;
+      const gl = this.gl;
+      this.maxAttribs = gl.getParameter(gl.MAX_VERTEX_ATTRIBS) || 8;
+      this.program = this._compile(PATHING_3D_VS, PATHING_3D_FS);
+      this.aCellCorner = gl.getAttribLocation(this.program, "a_cellCorner");
+      this.uVP = gl.getUniformLocation(this.program, "u_VP");
+      this.uHeightMap = gl.getUniformLocation(this.program, "u_heightMap");
+      this.uOffset = gl.getUniformLocation(this.program, "u_offset");
+      this.uSize = gl.getUniformLocation(this.program, "u_size");
+      this.uWpmTex = gl.getUniformLocation(this.program, "u_wpmTex");
+      this.uWpmSize = gl.getUniformLocation(this.program, "u_wpmSize");
+      this.vbo = null;
+      this.vertCount = 0;
+      this.wpmTex = null;
+      this.dirty = true;
+      this.builtCols = 0;
+      this.builtRows = 0;
+      this.disposed = false;
+    }
+
+    _compile(vsSrc, fsSrc) {
+      const gl = this.gl;
+      const compile = (type, src) => {
+        const sh = gl.createShader(type);
+        gl.shaderSource(sh, src);
+        gl.compileShader(sh);
+        if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+          const log = gl.getShaderInfoLog(sh);
+          gl.deleteShader(sh);
+          throw new Error("Pathing3D shader compile error: " + log);
+        }
+        return sh;
+      };
+      const prog = gl.createProgram();
+      const vs = compile(gl.VERTEX_SHADER, vsSrc);
+      const fs = compile(gl.FRAGMENT_SHADER, fsSrc);
+      gl.attachShader(prog, vs);
+      gl.attachShader(prog, fs);
+      gl.linkProgram(prog);
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
+      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+        const log = gl.getProgramInfoLog(prog);
+        gl.deleteProgram(prog);
+        throw new Error("Pathing3D program link error: " + log);
+      }
+      return prog;
+    }
+
+    markDirty() {
+      this.dirty = true;
+    }
+
+    _ensureMesh(cols, rows) {
+      if (this.vbo && this.builtCols === cols && this.builtRows === rows) return;
+      const gl = this.gl;
+      if (this.vbo) gl.deleteBuffer(this.vbo);
+      const verts = new Float32Array(cols * rows * 6 * 2);
+      let p = 0;
+      for (let y = 0; y < rows; y++) {
+        for (let x = 0; x < cols; x++) {
+          // Two triangles matching WC3 terrain diagonal (BL-BR-TL, BR-TR-TL)
+          verts[p++] = x;     verts[p++] = y;
+          verts[p++] = x + 1; verts[p++] = y;
+          verts[p++] = x;     verts[p++] = y + 1;
+          verts[p++] = x + 1; verts[p++] = y;
+          verts[p++] = x + 1; verts[p++] = y + 1;
+          verts[p++] = x;     verts[p++] = y + 1;
+        }
+      }
+      this.vbo = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo);
+      gl.bufferData(gl.ARRAY_BUFFER, verts, gl.STATIC_DRAW);
+      this.vertCount = cols * rows * 6;
+      this.builtCols = cols;
+      this.builtRows = rows;
+    }
+
+    _ensureWpmTexture(wpm) {
+      const gl = this.gl;
+      if (!this.wpmTex) {
+        this.wpmTex = gl.createTexture();
+        this.dirty = true;
+      }
+      if (!this.dirty) return;
+      this.dirty = false;
+      const prevAlign = gl.getParameter(gl.UNPACK_ALIGNMENT);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      gl.bindTexture(gl.TEXTURE_2D, this.wpmTex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.ALPHA, wpm.width, wpm.height, 0, gl.ALPHA, gl.UNSIGNED_BYTE, wpm.cells);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, prevAlign);
+    }
+
+    render() {
+      const map = this.map;
+      if (this.disposed || !map || !map.terrainReady || !map.heightMap || !map._w3sPathing) return;
+      const wpm = map._w3sPathing;
+      if (!wpm.cells || wpm.width <= 0 || wpm.height <= 0) return;
+
+      const gl = this.gl;
+      const tracker = installGlPipelineStateTracker(gl);
+      const savedPipeline = tracker ? tracker.save() : null;
+      const prevProgram = gl.getParameter(gl.CURRENT_PROGRAM);
+      const prevArrayBuf = gl.getParameter(gl.ARRAY_BUFFER_BINDING);
+      const prevActiveTex = gl.getParameter(gl.ACTIVE_TEXTURE);
+      gl.activeTexture(gl.TEXTURE0);
+      const prevTex0 = gl.getParameter(gl.TEXTURE_BINDING_2D);
+      gl.activeTexture(gl.TEXTURE1);
+      const prevTex1 = gl.getParameter(gl.TEXTURE_BINDING_2D);
+      const prevAttribEnabled = new Array(this.maxAttribs);
+      for (let i = 0; i < this.maxAttribs; i++) {
+        prevAttribEnabled[i] = gl.getVertexAttrib(i, gl.VERTEX_ATTRIB_ARRAY_ENABLED);
+      }
+
+      this._ensureMesh(map.columns | 0, map.rows | 0);
+      gl.activeTexture(gl.TEXTURE1);
+      this._ensureWpmTexture(wpm);
+
+      gl.useProgram(this.program);
+      gl.disable(gl.CULL_FACE);
+      gl.enable(gl.DEPTH_TEST);
+      gl.depthFunc(gl.LEQUAL);
+      gl.depthMask(false);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.enable(gl.POLYGON_OFFSET_FILL);
+      gl.polygonOffset(-2, -3);
+
+      for (let i = 0; i < this.maxAttribs; i++) {
+        if (i !== this.aCellCorner) gl.disableVertexAttribArray(i);
+      }
+      gl.enableVertexAttribArray(this.aCellCorner);
+
+      gl.uniformMatrix4fv(this.uVP, false, map.worldScene.camera.viewProjectionMatrix);
+      gl.uniform2fv(this.uOffset, map.centerOffset);
+      gl.uniform2f(this.uSize, map.columns, map.rows);
+      gl.uniform2f(this.uWpmSize, wpm.width, wpm.height);
+      gl.uniform1i(this.uHeightMap, 0);
+      gl.uniform1i(this.uWpmTex, 1);
+
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, map.heightMap);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, this.wpmTex);
+
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo);
+      gl.vertexAttribPointer(this.aCellCorner, 2, gl.FLOAT, false, 0, 0);
+      gl.drawArrays(gl.TRIANGLES, 0, this.vertCount);
+
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, prevTex0);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, prevTex1);
+      gl.activeTexture(prevActiveTex);
+      gl.useProgram(prevProgram);
+      gl.bindBuffer(gl.ARRAY_BUFFER, prevArrayBuf);
+      if (tracker && savedPipeline) {
+        tracker.restore(savedPipeline);
+      } else {
+        gl.disable(gl.POLYGON_OFFSET_FILL);
+        gl.depthMask(true);
+      }
+      for (let i = 0; i < this.maxAttribs; i++) {
+        if (prevAttribEnabled[i]) gl.enableVertexAttribArray(i);
+        else gl.disableVertexAttribArray(i);
+      }
+      if (map.viewer && map.viewer.webgl) {
+        map.viewer.webgl.currentShader = null;
+      }
+    }
+
+    dispose() {
+      if (this.disposed) return;
+      this.disposed = true;
+      const gl = this.gl;
+      if (this.vbo) gl.deleteBuffer(this.vbo);
+      if (this.wpmTex) gl.deleteTexture(this.wpmTex);
+      if (this.program) gl.deleteProgram(this.program);
+    }
+  }
+
+  proto.renderPathingOverlay3D = function () {
+    const vo = this._w3sViewOpts;
+    if (!vo || !vo.showPathing || !this._w3sPathing) return;
+    if (!this._w3sPathingOverlay3D) {
+      try {
+        this._w3sPathingOverlay3D = new PathingOverlay3D(this);
+      } catch (err) {
+        console.warn("[W3Studio Fixes] PathingOverlay3D init failed:", err);
+        return;
+      }
+    }
+    this._w3sPathingOverlay3D.render();
+  };
+
+  proto.setViewOptions = function (opts) {
+    if (!this._w3sViewOpts) {
+      this._w3sViewOpts = {
+        showFog: true,
+        showLighting: true,
+        showShadows: true,
+        showWater: true,
+        showSky: true,
+        showPathing: false,
+        terrainMode: 0
+      };
+    }
+    if (opts && typeof opts === "object") {
+      if (typeof opts.showFog === "boolean") this._w3sViewOpts.showFog = opts.showFog;
+      if (typeof opts.showLighting === "boolean") this._w3sViewOpts.showLighting = opts.showLighting;
+      if (typeof opts.showShadows === "boolean") this._w3sViewOpts.showShadows = opts.showShadows;
+      if (typeof opts.showWater === "boolean") this._w3sViewOpts.showWater = opts.showWater;
+      if (typeof opts.showSky === "boolean") this._w3sViewOpts.showSky = opts.showSky;
+      if (typeof opts.showPathing === "boolean") this._w3sViewOpts.showPathing = opts.showPathing;
+      if (typeof opts.terrainMode === "number") this._w3sViewOpts.terrainMode = Math.max(0, Math.min(2, opts.terrainMode | 0));
+    }
+    if (typeof window._w3sPulseRender === "function") {
+      window._w3sPulseRender(15);
+    }
+  };
+
+  proto.reloadShadowMapBytes = function (shdBytes) {
+    if (!shdBytes || !this.columns || !this.rows || !this.viewer || !this.viewer.gl) return false;
+    const shdW = (this.columns | 0) * 4;
+    const shdH = (this.rows | 0) * 4;
+    const expected = shdW * shdH;
+    if (shdBytes.length < expected) return false;
+
+    let anyShadow = false;
+    for (let i = 0; i < expected; i++) {
+      if (shdBytes[i] > 0) { anyShadow = true; break; }
+    }
+    const softened = typeof this.softenShadowMap === "function"
+      ? new Uint8Array(this.softenShadowMap(shdBytes, shdW, shdH))
+      : new Uint8Array(shdBytes.subarray(0, expected));
+
+    this._w3sHasAuthenticShd = anyShadow;
+    this.hasStaticShadowMap = anyShadow;
+    this._w3sShadowBaseBuf = new Uint8Array(softened);
+    this._w3sShadowWorkBuf = new Uint8Array(softened);
+    applyBoundaryToShadowMap(this);
+    rebuildDynamicUnitShadowDecals(this);
+    if (typeof window._w3sPulseRender === "function") {
+      window._w3sPulseRender(20);
+    }
+    return true;
   };
 
   // 4f. Block viewer.min.js's internal un-anchored/simulated addShadowDecal calls;

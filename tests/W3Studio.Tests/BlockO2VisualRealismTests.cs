@@ -65,8 +65,14 @@ public sealed class BlockO2VisualRealismTests
         Assert.Contains("updateShorelineVisibility", fixesJs);
         Assert.Contains("refreshBoundaryOnShadowWorkBuf", fixesJs);
         Assert.Contains("smoothstep(0.0, 0.04, edge)", fixesJs);
+        Assert.Contains("_w3sHasAuthenticShd", fixesJs);
+        Assert.Contains("gl.depthFunc(gl.LEQUAL)", fixesJs);
+        Assert.Contains("extended ? (0.5 / 512.0) : (0.5 / 256.0)", fixesJs);
         Assert.DoesNotContain("|| !under[2]", fixesJs);
 
+        Assert.Contains("unprojectNdc(ndcX, ndcY, -1, invVP)", viewerJs);
+        Assert.Contains("unprojectNdc(ndcX, ndcY, 1, invVP)", viewerJs);
+        Assert.DoesNotContain("unprojectNdc(invVP,", viewerJs);
         Assert.Contains("data.action === 'set_sky'", viewerJs);
         Assert.Contains("window.setW3SkyModel", viewerJs);
         Assert.Contains("shorelines:", viewerJs);

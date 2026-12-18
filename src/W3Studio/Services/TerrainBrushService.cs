@@ -14,6 +14,13 @@ namespace W3Studio.Services
         Ramp
     }
 
+    public enum TerrainWaterDepthMode
+    {
+        Auto = 0,
+        Shallow = 1,
+        Deep = 2
+    }
+
     public enum TerrainHeightTool
     {
         None = 0,
@@ -73,6 +80,7 @@ namespace W3Studio.Services
 
         public bool ApplyCliff { get; set; }
         public TerrainCliffTool CliffTool { get; set; } = TerrainCliffTool.None;
+        public TerrainWaterDepthMode WaterDepthMode { get; set; } = TerrainWaterDepthMode.Auto;
         public int CliffTileIndex { get; set; } = -1; // -1 = mantener cliff tileset existente
 
         public bool ApplyHeight { get; set; }
@@ -348,9 +356,14 @@ namespace W3Studio.Services
                                 int surfLayer = Math.Clamp(state.AnchorWaterSurfaceLayer, 1, 14);
                                 int shallowBed = Math.Max(0, surfLayer - 1);
                                 int deepBed = Math.Max(0, surfLayer - 2);
-                                // Agua profunda (-2 capas) al iniciar trazo sobre agua existente; si viene desde tierra, agua poco profunda (-1)
-                                int targetWaterLayer = state.AnchorIsWater ? deepBed : shallowBed;
-                                if (layer > targetWaterLayer)
+                                // WE 1.27b: Agua poco profunda = surfaceLayer - 1; Agua profunda = surfaceLayer - 2
+                                int targetWaterLayer = opts.WaterDepthMode switch
+                                {
+                                    TerrainWaterDepthMode.Shallow => shallowBed,
+                                    TerrainWaterDepthMode.Deep => deepBed,
+                                    _ => state.AnchorIsWater ? deepBed : shallowBed
+                                };
+                                if (layer > targetWaterLayer || opts.WaterDepthMode == TerrainWaterDepthMode.Shallow)
                                     layer = targetWaterLayer;
                                 waterRaw = MergeWaterHeightPreservingEdge(waterRaw, state.AnchorWaterRaw);
                                 flags |= 0x40;
@@ -467,7 +480,13 @@ namespace W3Studio.Services
                 bool pullingUp = opts.CliffTool == TerrainCliffTool.IncreaseOne ||
                                  (opts.CliffTool == TerrainCliffTool.SameLevel && state.AnchorLayer >= 2);
                 EnforceCliffConstraints(raw, w, h, headerLen, capMinX, capMaxX, capMinY, capMaxY, opts.CliffTileIndex, t.CliffTiles.Count, pullingUp);
+                if (opts.CliffTool == TerrainCliffTool.Water)
+                    PropagateShorelineWaterHeights(raw, w, h, headerLen, capMinX, capMaxX, capMinY, capMaxY, state.AnchorWaterRaw);
                 CleanupOrphanRamps(raw, w, h, headerLen, capMinX, capMaxX, capMinY, capMaxY);
+            }
+            else if (applyCliffTool && opts.CliffTool == TerrainCliffTool.Water)
+            {
+                PropagateShorelineWaterHeights(raw, w, h, headerLen, capMinX, capMaxX, capMinY, capMaxY, state.AnchorWaterRaw);
             }
 
             // 5. Cálculo exacto de Rampas (0x10 únicamente en transiciones válidas de exactamente 1 capa)
@@ -1049,11 +1068,69 @@ namespace W3Studio.Services
             }
         }
 
+        /// <summary>
+        /// World Editor 1.27b rule: dry shoreline corners adjacent to a water corner (0x40) inherit the
+        /// neighboring water plane's waterRaw (without setting 0x40) so water quads remain completely flat
+        /// instead of sloping downward into dry cliffs.
+        /// </summary>
+        private static void PropagateShorelineWaterHeights(
+            byte[] raw, int w, int h, int headerLen,
+            int minX, int maxX, int minY, int maxY,
+            ushort waterPlaneRaw)
+        {
+            for (int cy = minY; cy <= maxY; cy++)
+            {
+                for (int cx = minX; cx <= maxX; cx++)
+                {
+                    int off = headerLen + (cy * w + cx) * 7;
+                    if ((raw[off + 4] & 0x40) != 0)
+                        continue;
+
+                    bool touchesWater = false;
+                    for (int dy = -1; dy <= 1 && !touchesWater; dy++)
+                    {
+                        int ny = cy + dy;
+                        if (ny < 0 || ny >= h) continue;
+                        for (int dx = -1; dx <= 1; dx++)
+                        {
+                            if (dx == 0 && dy == 0) continue;
+                            int nx = cx + dx;
+                            if (nx < 0 || nx >= w) continue;
+                            if ((raw[headerLen + (ny * w + nx) * 7 + 4] & 0x40) != 0)
+                            {
+                                touchesWater = true;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (touchesWater)
+                    {
+                        ushort curWater = BitConverter.ToUInt16(raw, off + 2);
+                        ushort leveled = MergeWaterHeightPreservingEdge(curWater, waterPlaneRaw);
+                        raw[off + 2] = (byte)(leveled & 0xFF);
+                        raw[off + 3] = (byte)((leveled >> 8) & 0xFF);
+                    }
+                }
+            }
+        }
+
         private static bool HasAdjacentSingleLayerStep(byte[] raw, int w, int h, int headerLen, int cx, int cy)
         {
             int off = headerLen + (cy * w + cx) * 7;
             int curLayer = raw[off + 6] & 0x0F;
-            bool hasStepOne = false;
+
+            // WE 1.27b: deep-water submerged corners cannot carry a ramp flag
+            if ((raw[off + 4] & 0x40) != 0)
+            {
+                ushort waterRaw = BitConverter.ToUInt16(raw, off + 2);
+                float waterZ = (((waterRaw & 0x3FFF) - 8192f) / 4f) - 89.6f;
+                float groundZ = GetCornerWorldZ(raw, off);
+                if (waterZ - groundZ > 115f)
+                    return false;
+            }
+
+            bool hasOrthogonalStepOne = false;
 
             for (int dy = -1; dy <= 1; dy++)
             {
@@ -1066,14 +1143,15 @@ namespace W3Studio.Services
 
                     int nLayer = raw[headerLen + (ny * w + nx) * 7 + 6] & 0x0F;
                     int delta = Math.Abs(curLayer - nLayer);
-                    if (delta == 1)
-                        hasStepOne = true;
-                    else if (delta > 2)
+                    // WE 1.27b strictly forbids ramps on 2+ level cliffs (only 1-level cliff transitions can ramp)
+                    if (delta >= 2)
                         return false;
+                    if (delta == 1 && (dx == 0 || dy == 0))
+                        hasOrthogonalStepOne = true;
                 }
             }
 
-            return hasStepOne;
+            return hasOrthogonalStepOne;
         }
 
         private static float GetCornerWorldZ(byte[] raw, int off)

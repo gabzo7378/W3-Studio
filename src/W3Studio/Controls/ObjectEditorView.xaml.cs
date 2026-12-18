@@ -1053,7 +1053,8 @@ public partial class ObjectEditorView : UserControl
     {
         if (GridFields.SelectedItem is W3ObjectField field)
         {
-            OpenEditDialogForField(field);
+            bool allowOutOfRange = (System.Windows.Input.Keyboard.Modifiers & System.Windows.Input.ModifierKeys.Shift) != 0;
+            OpenEditDialogForField(field, allowOutOfRange);
         }
     }
 
@@ -1062,7 +1063,8 @@ public partial class ObjectEditorView : UserControl
         if (e.Key == System.Windows.Input.Key.Enter && GridFields.SelectedItem is W3ObjectField field)
         {
             e.Handled = true;
-            OpenEditDialogForField(field);
+            bool allowOutOfRange = (System.Windows.Input.Keyboard.Modifiers & System.Windows.Input.ModifierKeys.Shift) != 0;
+            OpenEditDialogForField(field, allowOutOfRange);
         }
     }
 
@@ -1076,7 +1078,7 @@ public partial class ObjectEditorView : UserControl
         EnsureEntryRegisteredInProject(_selectedEntry);
     }
 
-    private void OpenEditDialogForField(W3ObjectField field)
+    private void OpenEditDialogForField(W3ObjectField field, bool allowOutOfRange = false)
     {
         if (_selectedEntry == null)
             return;
@@ -1171,7 +1173,7 @@ public partial class ObjectEditorView : UserControl
             return;
         }
 
-        var dlg = new EditFieldDialog(_selectedEntry, field)
+        var dlg = new EditFieldDialog(_selectedEntry, field, allowOutOfRange)
         {
             Owner = win
         };
@@ -1179,6 +1181,76 @@ public partial class ObjectEditorView : UserControl
         if (dlg.ShowDialog() == true)
         {
             ApplyEditedFieldValue(field, dlg.NewValue);
+        }
+    }
+
+    private void BtnImportObjectData_Click(object sender, RoutedEventArgs e)
+    {
+        if (_currentProject == null)
+            return;
+
+        var dlg = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = $"Importar Datos de Objeto ({_activeCategory} / .w3o)",
+            Filter = ObjectDataExchangeService.GetCategoryFilter(_activeCategory)
+        };
+        if (dlg.ShowDialog(Window.GetWindow(this)) != true)
+            return;
+
+        try
+        {
+            byte[] bytes = System.IO.File.ReadAllBytes(dlg.FileName);
+            string ext = System.IO.Path.GetExtension(dlg.FileName).ToLowerInvariant();
+            int count = ext == ".w3o"
+                ? ObjectDataExchangeService.ImportAllObjectDataW3o(_currentProject, bytes, _baseDataService, replaceExisting: true)
+                : ObjectDataExchangeService.ImportCategoryBytes(_currentProject, _activeCategory, bytes, _baseDataService, replaceExisting: true);
+
+            RebuildObjectTree();
+            ObjectDataChanged?.Invoke(_selectedEntry);
+            MessageBox.Show(Window.GetWindow(this),
+                $"Se importaron correctamente {count} objeto(s) desde '{System.IO.Path.GetFileName(dlg.FileName)}'.",
+                "Importar Datos de Objeto", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(Window.GetWindow(this),
+                $"No se pudo importar el archivo de objeto:\n{ex.Message}",
+                "Error al Importar", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    private void BtnExportObjectData_Click(object sender, RoutedEventArgs e)
+    {
+        if (_currentProject == null)
+            return;
+
+        string catExt = ObjectDataExchangeService.GetExtensionForCategory(_activeCategory);
+        var dlg = new Microsoft.Win32.SaveFileDialog
+        {
+            Title = $"Exportar Datos de Objeto ({catExt} o completo .w3o)",
+            FileName = $"war3map{catExt}",
+            Filter = ObjectDataExchangeService.GetCategoryFilter(_activeCategory)
+        };
+        if (dlg.ShowDialog(Window.GetWindow(this)) != true)
+            return;
+
+        try
+        {
+            string ext = System.IO.Path.GetExtension(dlg.FileName).ToLowerInvariant();
+            byte[] bytes = ext == ".w3o"
+                ? ObjectDataExchangeService.ExportAllObjectDataW3o(_currentProject)
+                : ObjectDataExchangeService.ExportCategoryBytes(_currentProject, _activeCategory);
+
+            System.IO.File.WriteAllBytes(dlg.FileName, bytes);
+            MessageBox.Show(Window.GetWindow(this),
+                $"Datos de objeto exportados correctamente a '{System.IO.Path.GetFileName(dlg.FileName)}' ({bytes.Length:N0} bytes).",
+                "Exportar Datos de Objeto", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(Window.GetWindow(this),
+                $"No se pudo exportar los datos de objeto:\n{ex.Message}",
+                "Error al Exportar", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
 

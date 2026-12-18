@@ -791,7 +791,8 @@ public partial class WorldMap3DViewportControl : UserControl
         bool showBounds = false,
         bool showWeather = true,
         string? weatherOverride = null,
-        bool showCameras = false)
+        bool showCameras = false,
+        int? gridLevel = null)
     {
         if (!_isEngineReady || WvMap.CoreWebView2 == null) return;
         var json = JsonSerializer.Serialize(new
@@ -802,10 +803,61 @@ public partial class WorldMap3DViewportControl : UserControl
             showRegions,
             showCameras,
             showGrid,
+            gridLevel,
             showPathing,
             showBounds,
             showWeather,
             weatherOverride
+        });
+        WvMap.CoreWebView2.PostWebMessageAsJson(json);
+    }
+
+    public void SetViewOptions(
+        bool? showFog = null,
+        bool? showLighting = null,
+        bool? showShadows = null,
+        bool? showWater = null,
+        bool? showSky = null,
+        bool? showPathing = null,
+        int? terrainMode = null,
+        int? gridLevel = null,
+        bool? lockGameView = null)
+    {
+        if (!_isEngineReady || WvMap.CoreWebView2 == null) return;
+        var json = JsonSerializer.Serialize(new
+        {
+            action = "set_view_options",
+            showFog,
+            showLighting,
+            showShadows,
+            showWater,
+            showSky,
+            showPathing,
+            terrainMode,
+            gridLevel,
+            lockGameView
+        });
+        WvMap.CoreWebView2.PostWebMessageAsJson(json);
+    }
+
+    public void ApplyGameViewSettings(bool? lockGameView = null)
+    {
+        if (!_isEngineReady || WvMap.CoreWebView2 == null) return;
+        var json = JsonSerializer.Serialize(new
+        {
+            action = "game_view_settings",
+            lockGameView
+        });
+        WvMap.CoreWebView2.PostWebMessageAsJson(json);
+    }
+
+    public void ReloadShadowMap(byte[] shdBytes)
+    {
+        if (!_isEngineReady || WvMap.CoreWebView2 == null || shdBytes == null || shdBytes.Length == 0) return;
+        var json = JsonSerializer.Serialize(new
+        {
+            action = "reload_shadow_map",
+            shdBase64 = Convert.ToBase64String(shdBytes)
         });
         WvMap.CoreWebView2.PostWebMessageAsJson(json);
     }
@@ -845,6 +897,18 @@ public partial class WorldMap3DViewportControl : UserControl
         var dto = new System.Collections.Generic.List<object>();
         foreach (var r in regions)
         {
+            string weatherCode = string.Empty;
+            if (r.WeatherId != 0)
+            {
+                char c0 = (char)(r.WeatherId & 0xFF);
+                char c1 = (char)((r.WeatherId >> 8) & 0xFF);
+                char c2 = (char)((r.WeatherId >> 16) & 0xFF);
+                char c3 = (char)((r.WeatherId >> 24) & 0xFF);
+                if (c0 >= 32 && c0 <= 126 && c1 >= 32 && c1 <= 126 && c2 >= 32 && c2 <= 126 && c3 >= 32 && c3 <= 126)
+                {
+                    weatherCode = new string(new[] { c0, c1, c2, c3 });
+                }
+            }
             dto.Add(new
             {
                 creationNumber = r.CreationNumber,
@@ -853,6 +917,9 @@ public partial class WorldMap3DViewportControl : UserControl
                 bottom = r.Bottom,
                 right = r.Right,
                 top = r.Top,
+                weatherId = r.WeatherId,
+                weatherCode,
+                ambientSound = r.AmbientSound,
                 colorR = r.ColorR,
                 colorG = r.ColorG,
                 colorB = r.ColorB

@@ -349,9 +349,52 @@ public partial class TriggerEditorWindow : Window
         if (ShowOwnedDialog(dlg) == true)
         {
             _selectedNode.Events.Add(dlg.ResultElement);
+            if (_project != null) _project.HasTriggerStructureEdits = true;
             UpdateGuiCounts();
             SyncSelectedGuiNodeToScript();
             ListEvents.SelectedItem = dlg.ResultElement;
+        }
+    }
+
+    private void BtnAddNativeEvent_Click(object sender, RoutedEventArgs e)
+    {
+        if (_selectedNode == null) return;
+        var dlg = new NativeTriggerElementDialog(WtgEcaType.Event, _project);
+        if (ShowOwnedDialog(dlg) == true && dlg.ResultElement != null)
+        {
+            _selectedNode.Events.Add(dlg.ResultElement);
+            if (_project != null) _project.HasTriggerStructureEdits = true;
+            UpdateGuiCounts();
+            SyncSelectedGuiNodeToScript();
+            ListEvents.SelectedItem = dlg.ResultElement;
+        }
+    }
+
+    private void BtnAddNativeCondition_Click(object sender, RoutedEventArgs e)
+    {
+        if (_selectedNode == null) return;
+        var dlg = new NativeTriggerElementDialog(WtgEcaType.Condition, _project);
+        if (ShowOwnedDialog(dlg) == true && dlg.ResultElement != null)
+        {
+            _selectedNode.Conditions.Add(dlg.ResultElement);
+            if (_project != null) _project.HasTriggerStructureEdits = true;
+            UpdateGuiCounts();
+            SyncSelectedGuiNodeToScript();
+            ListConditions.SelectedItem = dlg.ResultElement;
+        }
+    }
+
+    private void BtnAddNativeAction_Click(object sender, RoutedEventArgs e)
+    {
+        if (_selectedNode == null) return;
+        var dlg = new NativeTriggerElementDialog(WtgEcaType.Action, _project);
+        if (ShowOwnedDialog(dlg) == true && dlg.ResultElement != null)
+        {
+            _selectedNode.Actions.Add(dlg.ResultElement);
+            if (_project != null) _project.HasTriggerStructureEdits = true;
+            UpdateGuiCounts();
+            SyncSelectedGuiNodeToScript();
+            ListActions.SelectedItem = dlg.ResultElement;
         }
     }
 
@@ -591,11 +634,17 @@ public partial class TriggerEditorWindow : Window
         if (res != MessageBoxResult.Yes) return;
 
         var oldCode = _selectedNode.Code;
-        var generatedJass = _selectedNode.GenerateJassFromGui();
+        var hasAuthenticCompiledJass = !string.IsNullOrWhiteSpace(oldCode) && !_selectedNode.IsModified &&
+                                       oldCode.Contains("InitTrig_", StringComparison.Ordinal);
+        var generatedJass = hasAuthenticCompiledJass ? oldCode : _selectedNode.GenerateJassFromGui();
         _selectedNode.Code = generatedJass;
         _selectedNode.Kind = TriggerNodeKind.CustomTextTrigger;
         _selectedNode.IsCustomText = true;
         _selectedNode.IsModified = true;
+        _selectedNode.Events.Clear();
+        _selectedNode.Conditions.Clear();
+        _selectedNode.Actions.Clear();
+        if (_project != null) _project.HasTriggerStructureEdits = true;
         JassKnowledgeService.SyncNodeCodeToProject(_project, _selectedNode, oldCode, generatedJass);
 
         SelectTriggerNode(_selectedNode);

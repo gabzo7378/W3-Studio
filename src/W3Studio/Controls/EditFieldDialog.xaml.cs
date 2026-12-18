@@ -15,16 +15,20 @@ public partial class EditFieldDialog : Window
 {
     private readonly W3ObjectField _field;
     private readonly W3ObjectEntry _entry;
+    private readonly bool _allowOutOfRange;
 
     public string NewValue { get; private set; } = string.Empty;
 
-    public EditFieldDialog(W3ObjectEntry entry, W3ObjectField field)
+    public EditFieldDialog(W3ObjectEntry entry, W3ObjectField field, bool allowOutOfRange = false)
     {
         InitializeComponent();
         _entry = entry;
         _field = field;
+        _allowOutOfRange = allowOutOfRange;
 
-        Title = $"Editar {field.FieldName} — {entry.Name} [{entry.Rawcode}]";
+        Title = allowOutOfRange
+            ? $"[Shift+Enter — Sin Límites] Editar {field.FieldName} — {entry.Name} [{entry.Rawcode}]"
+            : $"Editar {field.FieldName} — {entry.Name} [{entry.Rawcode}]";
         TxtFieldHeader.Text = field.DisplayFieldTitle;
         TxtFieldSub.Text = $"Campo: {field.FieldId} • Tipo: {field.DataType} • Objeto: {entry.Name} [{entry.Rawcode}]";
 
@@ -77,9 +81,11 @@ public partial class EditFieldDialog : Window
             TxtNumericLabel.Text = "Introduce un valor entero:";
             var min = _field.MinInt ?? int.MinValue;
             var max = _field.MaxInt ?? int.MaxValue;
-            TxtNumericRange.Text = (min == int.MinValue && max == int.MaxValue)
-                ? "Intervalo: Cualquier número entero de 32 bits"
-                : $"Intervalo válido: [{min} .. {max}]";
+            TxtNumericRange.Text = _allowOutOfRange
+                ? $"⚡ Modo Shift+Enter (WE 1.27b): valores negativos y fuera de rango permitidos (SLK normal: [{min} .. {max}])"
+                : (min == int.MinValue && max == int.MaxValue)
+                    ? "Intervalo: Cualquier número entero de 32 bits (usa Shift+Enter para saltar límites)"
+                    : $"Intervalo válido (*MetaData.slk): [{min} .. {max}] • Mantén Shift al abrir para saltar límites";
 
             TxtNumericValue.Text = _field.ResolvedValue;
 
@@ -93,17 +99,19 @@ public partial class EditFieldDialog : Window
             return;
         }
 
-        // 3. Si el campo es numérico real (Real / Float)
-        if (_field.DataType == ObjectDataType.Real)
+        // 3. Si el campo es numérico real (Real / Unreal)
+        if (_field.DataType is ObjectDataType.Real or ObjectDataType.Unreal)
         {
             PnlChoice.Visibility = Visibility.Collapsed;
             PnlNumeric.Visibility = Visibility.Visible;
             PnlString.Visibility = Visibility.Collapsed;
 
             TxtNumericLabel.Text = $"Introduce un valor decimal (hasta {_field.DecimalPlaces} decimales):";
-            var min = _field.MinReal ?? -1000000.0;
+            var min = _field.MinReal ?? (_field.DataType == ObjectDataType.Unreal ? 0.0 : -1000000.0);
             var max = _field.MaxReal ?? 1000000.0;
-            TxtNumericRange.Text = $"Intervalo válido: [{min.ToString("0.##", CultureInfo.InvariantCulture)} .. {max.ToString("0.##", CultureInfo.InvariantCulture)}] • Máx {_field.DecimalPlaces} decimales";
+            TxtNumericRange.Text = _allowOutOfRange
+                ? $"⚡ Modo Shift+Enter (WE 1.27b): valores negativos y fuera de rango permitidos (SLK normal: [{min.ToString("0.##", CultureInfo.InvariantCulture)} .. {max.ToString("0.##", CultureInfo.InvariantCulture)}])"
+                : $"Intervalo válido (*MetaData.slk): [{min.ToString("0.##", CultureInfo.InvariantCulture)} .. {max.ToString("0.##", CultureInfo.InvariantCulture)}] • Mantén Shift al abrir para saltar límites";
 
             TxtNumericValue.Text = _field.ResolvedValue;
 
@@ -278,58 +286,90 @@ public partial class EditFieldDialog : Window
         ValidateNumericInput();
     }
 
+    public static bool ValidateNumericValue(
+        ObjectDataType dataType,
+        string rawText,
+        int? minInt,
+        int? maxInt,
+        double? minReal,
+        double? maxReal,
+        bool allowOutOfRange,
+        out string errorMessage)
+    {
+        errorMessage = string.Empty;
+        var text = (rawText ?? string.Empty).Trim().Replace(',', '.');
+        if (string.IsNullOrEmpty(text))
+        {
+            errorMessage = "El valor no puede estar vacío.";
+            return false;
+        }
+
+        if (dataType == ObjectDataType.Int)
+        {
+            if (!int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var intVal))
+            {
+                errorMessage = "Introduce un número entero válido (sin letras ni decimales).";
+                return false;
+            }
+
+            if (!allowOutOfRange)
+            {
+                var min = minInt ?? int.MinValue;
+                var max = maxInt ?? int.MaxValue;
+                if (intVal < min || intVal > max)
+                {
+                    errorMessage = $"El valor debe estar dentro del intervalo [{min} .. {max}] (usa Shift+Enter para saltar límites).";
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        if (dataType is ObjectDataType.Real or ObjectDataType.Unreal)
+        {
+            if (!double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var realVal) ||
+                double.IsNaN(realVal) || double.IsInfinity(realVal))
+            {
+                errorMessage = "Introduce un número decimal válido.";
+                return false;
+            }
+
+            if (!allowOutOfRange)
+            {
+                var min = minReal ?? (dataType == ObjectDataType.Unreal ? 0.0 : -1000000.0);
+                var max = maxReal ?? 1000000.0;
+                if (realVal < min || realVal > max)
+                {
+                    errorMessage = $"El valor debe estar dentro del intervalo [{min.ToString("0.##", CultureInfo.InvariantCulture)} .. {max.ToString("0.##", CultureInfo.InvariantCulture)}] (usa Shift+Enter para saltar límites).";
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        return true;
+    }
+
     private bool ValidateNumericInput()
     {
         if (TxtNumericError == null || BtnOk == null) return false;
 
-        var text = TxtNumericValue.Text.Trim().Replace(',', '.');
-        if (string.IsNullOrEmpty(text))
+        bool ok = ValidateNumericValue(
+            _field.DataType,
+            TxtNumericValue.Text,
+            _field.MinInt,
+            _field.MaxInt,
+            _field.MinReal,
+            _field.MaxReal,
+            _allowOutOfRange,
+            out var error);
+
+        if (!ok)
         {
-            TxtNumericError.Text = "El valor no puede estar vacío.";
+            TxtNumericError.Text = error;
             TxtNumericError.Visibility = Visibility.Visible;
             BtnOk.IsEnabled = false;
             return false;
-        }
-
-        if (_field.DataType == ObjectDataType.Int)
-        {
-            if (!int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var intVal))
-            {
-                TxtNumericError.Text = "Introduce un número entero válido (sin letras ni decimales).";
-                TxtNumericError.Visibility = Visibility.Visible;
-                BtnOk.IsEnabled = false;
-                return false;
-            }
-
-            var min = _field.MinInt ?? int.MinValue;
-            var max = _field.MaxInt ?? int.MaxValue;
-            if (intVal < min || intVal > max)
-            {
-                TxtNumericError.Text = $"El valor debe estar dentro del intervalo [{min} .. {max}].";
-                TxtNumericError.Visibility = Visibility.Visible;
-                BtnOk.IsEnabled = false;
-                return false;
-            }
-        }
-        else if (_field.DataType == ObjectDataType.Real)
-        {
-            if (!double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var realVal))
-            {
-                TxtNumericError.Text = "Introduce un número decimal válido.";
-                TxtNumericError.Visibility = Visibility.Visible;
-                BtnOk.IsEnabled = false;
-                return false;
-            }
-
-            var min = _field.MinReal ?? -1000000.0;
-            var max = _field.MaxReal ?? 1000000.0;
-            if (realVal < min || realVal > max)
-            {
-                TxtNumericError.Text = $"El valor debe estar dentro del intervalo [{min.ToString("0.##", CultureInfo.InvariantCulture)} .. {max.ToString("0.##", CultureInfo.InvariantCulture)}].";
-                TxtNumericError.Visibility = Visibility.Visible;
-                BtnOk.IsEnabled = false;
-                return false;
-            }
         }
 
         TxtNumericError.Visibility = Visibility.Collapsed;
@@ -355,21 +395,27 @@ public partial class EditFieldDialog : Window
             int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var val);
             var step = (Keyboard.Modifiers & ModifierKeys.Shift) != 0 ? 10 : 1;
             val += direction * step;
-            var min = _field.MinInt ?? int.MinValue;
-            var max = _field.MaxInt ?? int.MaxValue;
-            if (val < min) val = min;
-            if (val > max) val = max;
+            if (!_allowOutOfRange)
+            {
+                var min = _field.MinInt ?? int.MinValue;
+                var max = _field.MaxInt ?? int.MaxValue;
+                if (val < min) val = min;
+                if (val > max) val = max;
+            }
             TxtNumericValue.Text = val.ToString();
         }
-        else if (_field.DataType == ObjectDataType.Real)
+        else if (_field.DataType is ObjectDataType.Real or ObjectDataType.Unreal)
         {
             double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var val);
             var step = (Keyboard.Modifiers & ModifierKeys.Shift) != 0 ? 1.0 : 0.1;
             val += direction * step;
-            var min = _field.MinReal ?? -1000000.0;
-            var max = _field.MaxReal ?? 1000000.0;
-            if (val < min) val = min;
-            if (val > max) val = max;
+            if (!_allowOutOfRange)
+            {
+                var min = _field.MinReal ?? (_field.DataType == ObjectDataType.Unreal ? 0.0 : -1000000.0);
+                var max = _field.MaxReal ?? 1000000.0;
+                if (val < min) val = min;
+                if (val > max) val = max;
+            }
             TxtNumericValue.Text = Math.Round(val, _field.DecimalPlaces).ToString($"F{_field.DecimalPlaces}", CultureInfo.InvariantCulture);
         }
     }
@@ -393,7 +439,7 @@ public partial class EditFieldDialog : Window
         }
 
         // 2. Modo Numérico
-        if (_field.DataType == ObjectDataType.Int || _field.DataType == ObjectDataType.Real)
+        if (_field.DataType is ObjectDataType.Int or ObjectDataType.Real or ObjectDataType.Unreal)
         {
             if (!ValidateNumericInput())
                 return;
@@ -409,7 +455,7 @@ public partial class EditFieldDialog : Window
                     return;
                 }
             }
-            else if (_field.DataType == ObjectDataType.Real)
+            else if (_field.DataType is ObjectDataType.Real or ObjectDataType.Unreal)
             {
                 if (double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var realVal))
                 {

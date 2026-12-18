@@ -321,15 +321,33 @@ public class MapMpqService
             }
         }
 
-        // 9. Read WTG Categories + Variables and WCT Custom Text Triggers
+        // 9. Read WTG (full v4/v7 binary ECA trees via UI\TriggerData.txt) and WCT Custom Text Triggers
         onProgress?.Invoke(62, "Cargando disparadores (triggers), variables y script JASS...");
         var wtgCategories = new List<(int Id, string Name, bool IsComment)>();
+        var triggerCatalog = GetOrLoadTriggerDataCatalog();
         if (archive.FileExists("war3map.wtg"))
         {
             try
             {
                 using var wtgStream = archive.OpenFile("war3map.wtg");
-                ParseWtgCategoriesAndVariables(wtgStream, wtgCategories, project.GlobalVariables);
+                using var wtgMs = new MemoryStream();
+                wtgStream.CopyTo(wtgMs);
+                var wtgBytes = wtgMs.ToArray();
+
+                var parsedDoc = WtgBinaryCodec.Read(wtgBytes, triggerCatalog);
+                if (parsedDoc != null)
+                {
+                    project.NativeWtgDocument = parsedDoc;
+                    foreach (var cat in parsedDoc.Categories)
+                        wtgCategories.Add((cat.Id, cat.Name, cat.IsComment));
+                    foreach (var gv in parsedDoc.Variables)
+                        project.GlobalVariables.Add(gv);
+                }
+                else
+                {
+                    using var fallbackMs = new MemoryStream(wtgBytes);
+                    ParseWtgCategoriesAndVariables(fallbackMs, wtgCategories, project.GlobalVariables);
+                }
             }
             catch (Exception ex)
             {
@@ -339,12 +357,13 @@ public class MapMpqService
 
         string? wctHeader = null;
         var wctBlocks = new List<string>();
+        var wctIndexed = new List<string>();
         if (archive.FileExists("war3map.wct"))
         {
             try
             {
                 using var wctStream = archive.OpenFile("war3map.wct");
-                ParseWct(wctStream, out wctHeader, wctBlocks);
+                ParseWct(wctStream, out wctHeader, wctBlocks, wctIndexed);
             }
             catch (Exception ex)
             {
@@ -352,7 +371,7 @@ public class MapMpqService
             }
         }
 
-        BuildTriggerHierarchy(project, wtgCategories, wctHeader, wctBlocks);
+        BuildTriggerHierarchy(project, wtgCategories, wctHeader, wctBlocks, wctIndexed, triggerCatalog);
 
         // 10. Register all discovered MPQ files into RawMpqFiles and Imports list
         onProgress?.Invoke(70, "Indexando archivos importados en el mapa...");
@@ -534,21 +553,66 @@ public class MapMpqService
                 heroInt = br.ReadInt32();
             }
 
+            var inventoryItems = new List<W3InventorySlotItem>();
             var invCount = br.ReadInt32();
-            stream.Position += invCount * 8;
+            for (var inv = 0; inv < invCount && stream.Position + 8 <= stream.Length; inv++)
+            {
+                var slot = br.ReadInt32();
+                var itemRaw = IntToRawcode(br.ReadInt32());
+                if (slot >= 0 && slot <= 5 && !string.IsNullOrWhiteSpace(itemRaw))
+                {
+                    inventoryItems.Add(new W3InventorySlotItem
+                    {
+                        Slot = slot,
+                        ItemRawcode = itemRaw
+                    });
+                }
+            }
 
             var abilCount = br.ReadInt32();
             stream.Position += abilCount * 12;
 
             var randType = br.ReadInt32();
-            if (randType == 0)
-                stream.Position += 4;
-            else if (randType == 1)
-                stream.Position += 8;
-            else if (randType == 2)
+            int randAnyLevel = 1;
+            byte randAnyClass = 0;
+            int randGlobalTableId = 0;
+            int randGlobalCol = 0;
+            var randCustomUnits = new List<W3RandomUnitEntry>();
+
+            if (randType == 0 && stream.Position + 4 <= stream.Length)
+            {
+                // war3mapUnits.doo: 3-byte 24-bit level + 1-byte ItemClass
+                var lvlBytes = br.ReadBytes(3);
+                randAnyLevel = lvlBytes[0] | (lvlBytes[1] << 8) | (lvlBytes[2] << 16);
+                if ((randAnyLevel & 0x800000) != 0)
+                    randAnyLevel |= unchecked((int)0xFF000000);
+                randAnyClass = br.ReadByte();
+            }
+            else if (randType == 1 && stream.Position + 8 <= stream.Length)
+            {
+                randGlobalTableId = br.ReadInt32();
+                randGlobalCol = br.ReadInt32();
+            }
+            else if (randType == 2 && stream.Position + 4 <= stream.Length)
             {
                 var rcnt = br.ReadInt32();
-                stream.Position += rcnt * 8;
+                for (var r = 0; r < rcnt && stream.Position + 8 <= stream.Length; r++)
+                {
+                    var rRaw = IntToRawcode(br.ReadInt32());
+                    var rChance = br.ReadInt32();
+                    if (!string.IsNullOrWhiteSpace(rRaw))
+                    {
+                        randCustomUnits.Add(new W3RandomUnitEntry
+                        {
+                            UnitRawcode = rRaw,
+                            Chance = rChance
+                        });
+                    }
+                }
+            }
+            else
+            {
+                randType = -1;
             }
 
             var customColor = br.ReadInt32();
@@ -593,10 +657,17 @@ public class MapMpqService
                 CustomPlayerColorId = customColor,
                 WaygateDestinationRegionId = waygate,
                 ItemTablePointer = itemTablePtr,
+                RandomDataMode = randType,
+                RandomAnyLevel = randAnyLevel,
+                RandomAnyItemClass = randAnyClass,
+                RandomGlobalTableId = randGlobalTableId,
+                RandomGlobalTableColumn = randGlobalCol,
                 IsItem = isItem,
                 IsBuilding = isBldg
             };
             placedUnit.ItemDropSets.AddRange(itemDropSets);
+            placedUnit.InventoryItems.AddRange(inventoryItems);
+            placedUnit.RandomCustomUnits.AddRange(randCustomUnits);
             project.PlacedUnits.Add(placedUnit);
         }
     }
@@ -900,7 +971,38 @@ public class MapMpqService
         project.SuggestedPlayers = project.ResolveTrigStr(ReadNullTerminatedString(br));
     }
 
-    private static void ParseWct(Stream stream, out string? headerCode, List<string> triggerCodes)
+    private static readonly object TriggerCatalogLock = new();
+    private static TriggerDataCatalogService? _cachedTriggerCatalog;
+
+    public static TriggerDataCatalogService GetOrLoadTriggerDataCatalog(string? war3DirOverride = null)
+    {
+        lock (TriggerCatalogLock)
+        {
+            if (_cachedTriggerCatalog != null && _cachedTriggerCatalog.IsLoaded && string.IsNullOrWhiteSpace(war3DirOverride))
+                return _cachedTriggerCatalog;
+
+            var catalog = new TriggerDataCatalogService();
+            var dir = war3DirOverride;
+            if (string.IsNullOrWhiteSpace(dir))
+            {
+                try { dir = WorkspaceSettings.Load().Warcraft3Dir; } catch { }
+            }
+            if (!catalog.LoadFromWarcraftDir(dir))
+            {
+                // Fallback to common local 1.27b path if settings aren't populated (e.g. unit test runner)
+                foreach (var cand in new[] { @"F:\WARCRAFT\Warcraft III 1.27", @"C:\Program Files (x86)\Warcraft III" })
+                {
+                    if (catalog.LoadFromWarcraftDir(cand))
+                        break;
+                }
+            }
+            if (string.IsNullOrWhiteSpace(war3DirOverride))
+                _cachedTriggerCatalog = catalog;
+            return catalog;
+        }
+    }
+
+    private static void ParseWct(Stream stream, out string? headerCode, List<string> triggerCodes, List<string>? indexedCodes = null)
     {
         headerCode = null;
         using var br = new BinaryReader(stream, Encoding.UTF8, true);
@@ -929,8 +1031,13 @@ public class MapMpqService
                     {
                         var bytes = br.ReadBytes(len);
                         var text = Encoding.UTF8.GetString(bytes).TrimEnd('\0');
+                        indexedCodes?.Add(text);
                         if (!string.IsNullOrWhiteSpace(text))
                             triggerCodes.Add(text);
+                    }
+                    else
+                    {
+                        indexedCodes?.Add(string.Empty);
                     }
                 }
             }
@@ -941,7 +1048,9 @@ public class MapMpqService
         MapProject project,
         List<(int Id, string Name, bool IsComment)> wtgCategories,
         string? wctHeader,
-        List<string> wctBlocks)
+        List<string> wctBlocks,
+        List<string>? wctIndexed = null,
+        TriggerDataCatalogService? triggerCatalog = null)
     {
         project.TriggerTree.Clear();
         project.AllTriggerNodes.Clear();
@@ -981,16 +1090,19 @@ public class MapMpqService
 
         // 3. Crear carpetas de Categorías WTG directamente en la raíz del árbol (como en World Editor)
         var categoryNodes = new List<TriggerNode>();
+        var categoryById = new Dictionary<int, TriggerNode>();
         foreach (var c in wtgCategories)
         {
             var catNode = new TriggerNode
             {
                 Name = c.Name,
                 CategoryId = c.Id,
+                IsCommentTrigger = c.IsComment,
                 Kind = TriggerNodeKind.Category,
                 Code = $"// Categoría: {c.Name}"
             };
             categoryNodes.Add(catNode);
+            categoryById[c.Id] = catNode;
             project.TriggerTree.Add(catNode);
         }
 
@@ -1006,11 +1118,91 @@ public class MapMpqService
                 Kind = TriggerNodeKind.Category
             };
             categoryNodes.Add(defCat);
+            categoryById[0] = defCat;
             project.TriggerTree.Add(defCat);
             return defCat;
         }
 
-        // Detectar qué triggers se ejecutan en RunInitializationTriggers (Map Initialization)
+        // Index compiled trigger blocks in war3map.j by trigger name so GUI triggers also display their real compiled JASS
+        var jassBlocksByName = new Dictionary<string, (string FullBlock, int StartLine)>(StringComparer.OrdinalIgnoreCase);
+        var guiMatches = Regex.Matches(
+            jass,
+            @"// Trigger:\s*([^\r\n]+)\r?\n(.*?)(?=(?:\r?\n//={10,})?\r?\n// Trigger:|\r?\n//\*{10,}|\r?\n(?://={10,}\r?\n)?function\s+InitCustomTriggers|\r?\n(?://={10,}\r?\n)?function\s+main\b|$)",
+            RegexOptions.Singleline);
+        foreach (Match m in guiMatches)
+        {
+            var tName = m.Groups[1].Value.Trim();
+            var rawBody = m.Groups[2].Value.Trim();
+            if (!jassBlocksByName.ContainsKey(tName))
+                jassBlocksByName[tName] = ($"// Trigger: {tName}\r\n{rawBody}", GetLineNumber(jass, m.Index));
+        }
+
+        // 4A. Authentic native war3map.wtg v4/v7 path (zero simulation, exact World Editor 1.27b categories & ECA trees!)
+        if (project.NativeWtgDocument is { TriggersFullyParsed: true } wtgDoc && wtgDoc.Triggers.Count > 0)
+        {
+            var cat = triggerCatalog ?? GetOrLoadTriggerDataCatalog();
+            for (int i = 0; i < wtgDoc.Triggers.Count; i++)
+            {
+                var wt = wtgDoc.Triggers[i];
+                var targetCat = categoryById.TryGetValue(wt.CategoryId, out var exactCat)
+                    ? exactCat
+                    : GetOrCreateDefaultCategory();
+
+                string code = string.Empty;
+                int startLine = 1;
+                if (wt.IsCustomText && wctIndexed != null && i < wctIndexed.Count && !string.IsNullOrWhiteSpace(wctIndexed[i]))
+                {
+                    code = wctIndexed[i];
+                }
+                if (jassBlocksByName.TryGetValue(wt.Name, out var jInfo))
+                {
+                    if (string.IsNullOrEmpty(code)) code = jInfo.FullBlock;
+                    startLine = jInfo.StartLine;
+                }
+
+                var node = new TriggerNode
+                {
+                    Name = wt.Name,
+                    Kind = wt.IsCustomText ? TriggerNodeKind.CustomTextTrigger : TriggerNodeKind.GuiTrigger,
+                    IsCustomText = wt.IsCustomText,
+                    IsCommentTrigger = wt.IsComment,
+                    RunOnMapInit = wt.RunOnMapInit,
+                    CategoryId = targetCat.CategoryId,
+                    CategoryName = targetCat.Name,
+                    Comment = wt.Description,
+                    Code = code,
+                    StartLineInMapJ = startLine,
+                    IsEnabled = wt.IsEnabled,
+                    IsInitiallyOn = !wt.IsInitiallyOff
+                };
+
+                if (!wt.IsCustomText)
+                {
+                    foreach (var eca in wt.Ecas)
+                    {
+                        var el = WtgBinaryCodec.BuildGuiElementFromWtgEca(eca, cat, s => project.ResolveTrigStr(s));
+                        switch (el.ElementType)
+                        {
+                            case GuiTriggerElementType.Event:
+                                node.Events.Add(el);
+                                break;
+                            case GuiTriggerElementType.Condition:
+                                node.Conditions.Add(el);
+                                break;
+                            default:
+                                node.Actions.Add(el);
+                                break;
+                        }
+                    }
+                }
+
+                targetCat.Children.Add(node);
+                project.AllTriggerNodes.Add(node);
+            }
+            return;
+        }
+
+        // 4B. Fallback for WTG-stripped / protected maps: extract triggers from war3map.j
         var mapInitTriggerVars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var runInitMatch = Regex.Match(jass, @"function\s+RunInitializationTriggers\s+takes\s+nothing\s+returns\s+nothing(.*?)endfunction", RegexOptions.Singleline);
         if (runInitMatch.Success)
@@ -1020,12 +1212,6 @@ public class MapMpqService
                 mapInitTriggerVars.Add(mInit.Value);
             }
         }
-
-        // 4. Extraer cada Trigger completo de war3map.j (sin cortar en //===== intermedios)
-        var guiMatches = Regex.Matches(
-            jass,
-            @"// Trigger:\s*([^\r\n]+)\r?\n(.*?)(?=(?:\r?\n//={10,})?\r?\n// Trigger:|\r?\n//\*{10,}|\r?\n(?://={10,}\r?\n)?function\s+InitCustomTriggers|\r?\n(?://={10,}\r?\n)?function\s+main\b|$)",
-            RegexOptions.Singleline);
 
         foreach (Match m in guiMatches)
         {
@@ -2323,10 +2509,12 @@ public class MapMpqService
     }
 
     /// <summary>
-    /// Serializes categories, global variables (udg_*), and triggers into WC3 TFT 1.27b
-    /// binary war3map.wtg (v7) and war3map.wct (v1) files so edits persist cleanly across reopens and WE.
+    /// Serializes categories, global variables (udg_*), and triggers into authentic WC3 TFT 1.27b
+    /// binary war3map.wtg (v7) and war3map.wct (v1) files:
+    /// GUI triggers keep isCustomText = 0 with their full binary ECA trees in war3map.wtg
+    /// (and 0 bytes in war3map.wct), while Custom Text triggers write isCustomText = 1 + WCT code.
     /// </summary>
-    public static void WriteWtgAndWctFromProject(MapProject project)
+    public static void WriteWtgAndWctFromProject(MapProject project, TriggerDataCatalogService? catalogOverride = null)
     {
         static void WriteCString(BinaryWriter bw, string? value)
         {
@@ -2335,24 +2523,35 @@ public class MapMpqService
             bw.Write((byte)0);
         }
 
-        var categories = new List<(int Id, string Name, TriggerNode? Node)>();
-        var catIdByNode = new Dictionary<TriggerNode, int>();
+        var catalog = catalogOverride ?? GetOrLoadTriggerDataCatalog();
+        var wtgDoc = new WtgDocument { Version = 7 };
+
+        var categories = new List<(int Id, string Name, bool IsComment, TriggerNode? Node)>();
         int nextCatId = 0;
 
         foreach (var top in project.TriggerTree)
         {
             if (top.Kind == TriggerNodeKind.Category)
             {
-                int id = top.CategoryId > 0 ? top.CategoryId : nextCatId++;
+                int id = top.CategoryId > 0 || categories.Count == 0 ? top.CategoryId : nextCatId++;
                 if (id >= nextCatId) nextCatId = id + 1;
-                categories.Add((id, string.IsNullOrWhiteSpace(top.Name) ? $"Category {id}" : top.Name, top));
-                catIdByNode[top] = id;
+                categories.Add((id, string.IsNullOrWhiteSpace(top.Name) ? $"Category {id}" : top.Name, top.IsCommentTrigger, top));
             }
         }
 
         if (categories.Count == 0)
         {
-            categories.Add((0, "Initialization", null));
+            categories.Add((0, "Initialization", false, null));
+        }
+
+        foreach (var cat in categories)
+        {
+            wtgDoc.Categories.Add(new WtgCategory { Id = cat.Id, Name = cat.Name, IsComment = cat.IsComment });
+        }
+
+        foreach (var gv in project.GlobalVariables)
+        {
+            wtgDoc.Variables.Add(gv);
         }
 
         int defaultCatId = categories[0].Id;
@@ -2381,56 +2580,43 @@ public class MapMpqService
             }
         }
 
-        // 1. Write war3map.wtg (v7)
-        using (var msWtg = new MemoryStream())
-        using (var bw = new BinaryWriter(msWtg, Encoding.UTF8, leaveOpen: true))
+        // 1. Build authentic war3map.wtg (v7) document
+        foreach (var (trg, catId) in orderedTriggers)
         {
-            bw.Write(Encoding.ASCII.GetBytes("WTG!"));
-            bw.Write(7); // TFT 1.27b format version
+            bool isGui = trg.IsGui && !trg.IsCustomText;
+            bool runOnInit = trg.RunOnMapInit || trg.Events.Any(e =>
+                e.IsEnabled && (e.FunctionName.Equals("MapInitialization", StringComparison.OrdinalIgnoreCase) ||
+                                e.FunctionName.Equals("MapInitializationEvent", StringComparison.OrdinalIgnoreCase)));
 
-            bw.Write(categories.Count);
-            foreach (var cat in categories)
+            var wTrg = new WtgTrigger
             {
-                bw.Write(cat.Id);
-                WriteCString(bw, cat.Name);
-                bw.Write(0); // isComment = false
+                Name = string.IsNullOrWhiteSpace(trg.Name) ? "Untitled" : trg.Name,
+                Description = trg.Comment ?? string.Empty,
+                IsComment = trg.IsCommentTrigger,
+                IsEnabled = trg.IsEnabled,
+                IsCustomText = !isGui,
+                IsInitiallyOff = !trg.IsInitiallyOn,
+                RunOnMapInit = runOnInit,
+                CategoryId = catId
+            };
+
+            if (isGui)
+            {
+                foreach (var ev in trg.Events)
+                    wTrg.Ecas.Add(WtgBinaryCodec.BuildWtgEcaFromGuiElement(ev, catalog));
+                foreach (var cond in trg.Conditions)
+                    wTrg.Ecas.Add(WtgBinaryCodec.BuildWtgEcaFromGuiElement(cond, catalog));
+                foreach (var act in trg.Actions)
+                    wTrg.Ecas.Add(WtgBinaryCodec.BuildWtgEcaFromGuiElement(act, catalog));
             }
 
-            bw.Write(2); // unknown constant
-            bw.Write(project.GlobalVariables.Count);
-            foreach (var gv in project.GlobalVariables)
-            {
-                WriteCString(bw, gv.Name);
-                WriteCString(bw, string.IsNullOrWhiteSpace(gv.Type) ? "integer" : gv.Type);
-                bw.Write(1); // unknown = 1
-                bw.Write(gv.IsArray ? 1 : 0);
-                bw.Write(Math.Max(1, gv.ArraySize));
-                bool hasInit = !string.IsNullOrWhiteSpace(gv.InitialValue);
-                bw.Write(hasInit ? 1 : 0);
-                WriteCString(bw, hasInit ? gv.InitialValue : string.Empty);
-            }
-
-            bw.Write(orderedTriggers.Count);
-            foreach (var (trg, catId) in orderedTriggers)
-            {
-                WriteCString(bw, string.IsNullOrWhiteSpace(trg.Name) ? "Untitled" : trg.Name);
-                WriteCString(bw, trg.Comment ?? string.Empty);
-                bw.Write(0); // isComment = false
-                bw.Write(trg.IsEnabled ? 1 : 0);
-                bw.Write(1); // isCustomText = true (exact code stored in paired war3map.wct)
-                bw.Write(trg.IsInitiallyOn ? 0 : 1); // isInitiallyOff
-                bool runOnInit = trg.Events.Any(e =>
-                    e.IsEnabled && e.FunctionName.Equals("MapInitialization", StringComparison.OrdinalIgnoreCase));
-                bw.Write(runOnInit ? 1 : 0);
-                bw.Write(catId);
-                bw.Write(0); // ECA count = 0 for custom text triggers
-            }
-
-            bw.Flush();
-            project.RawMpqFiles["war3map.wtg"] = msWtg.ToArray();
+            wtgDoc.Triggers.Add(wTrg);
         }
 
-        // 2. Write war3map.wct (v1)
+        project.NativeWtgDocument = wtgDoc;
+        project.RawMpqFiles["war3map.wtg"] = WtgBinaryCodec.Write(wtgDoc);
+
+        // 2. Write paired war3map.wct (v1) — 0 bytes for GUI triggers, exact code for Custom Text triggers
         var headerNode = project.AllTriggerNodes.FirstOrDefault(n => n.Kind == TriggerNodeKind.MapHeader);
         string headerCode = headerNode?.Code ?? string.Empty;
 
@@ -2454,9 +2640,16 @@ public class MapMpqService
             bw.Write(orderedTriggers.Count);
             foreach (var (trg, _) in orderedTriggers)
             {
+                bool isGui = trg.IsGui && !trg.IsCustomText;
+                if (isGui)
+                {
+                    bw.Write(0); // Official WE 1.27b: GUI triggers have 0 bytes in war3map.wct
+                    continue;
+                }
+
                 string code = !string.IsNullOrWhiteSpace(trg.Code)
                     ? trg.Code
-                    : (trg.Kind == TriggerNodeKind.GuiTrigger ? trg.GenerateJassFromGui() : string.Empty);
+                    : string.Empty;
                 if (string.IsNullOrEmpty(code))
                 {
                     bw.Write(0);

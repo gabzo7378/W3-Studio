@@ -125,7 +125,8 @@
                     </DataGrid>
 
                     <DockPanel Grid.Row="2" Margin="0,6,0,0" LastChildFill="False">
-                        <Button DockPanel.Dock="Left" Content="📋 Copiar Llamada JASS" Style="{StaticResource Win10ClassicButton}" Padding="8,3" Click="BtnCopyJassCall_Click"/>
+                        <Button DockPanel.Dock="Left" Content="📋 Copiar Llamada JASS" Style="{StaticResource Win10ClassicButton}" Padding="8,3" Margin="0,0,6,0" Click="BtnCopyJassCall_Click"/>
+                        <Button DockPanel.Dock="Left" Content="🌦 Ambiente Mapa" Style="{StaticResource Win10ClassicButton}" Padding="8,3" ToolTip="Reproducir el sonido ambiental real del clima global (Weather.slk) o región con AmbientSound (war3map.w3r)" Click="BtnPlayMapAmbient_Click"/>
                         <Button DockPanel.Dock="Right" Content="🗑 Eliminar Variable" Style="{StaticResource Win10ClassicButton}" Padding="8,3" Click="BtnRemoveSoundVar_Click"/>
                     </DockPanel>
                 </Grid>
@@ -185,7 +186,7 @@
                         <Border x:Name="Pnl3DDistances" Background="{DynamicResource ThemeInputBg}" BorderBrush="{DynamicResource Win10Border}" BorderThickness="1" Padding="8" Margin="0,0,0,4">
                             <StackPanel>
                                 <TextBlock Text="ATENUACIÓN 3D (DISTANCIAS)" FontWeight="Bold" FontSize="10.5" Foreground="{DynamicResource ThemeAccentText}" Margin="0,0,0,6"/>
-                                <Grid>
+                                <Grid Margin="0,0,0,8">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="6"/>
@@ -204,6 +205,55 @@
                                     <StackPanel Grid.Column="4">
                                         <TextBlock Text="Corte:" FontSize="10.5"/>
                                         <TextBox x:Name="TxtSndCutoff" Style="{StaticResource Win10TextBox}" Text="3000" LostFocus="InspectorField_Changed"/>
+                                    </StackPanel>
+                                </Grid>
+                                <TextBlock Text="CONO 3D Y VARIACIÓN DE TONO (war3map.w3s)" FontWeight="Bold" FontSize="10" Foreground="{DynamicResource ThemeAccentText}" Margin="0,0,0,4"/>
+                                <Grid Margin="0,0,0,6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="6"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="6"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock Text="Cono Int.:" FontSize="10"/>
+                                        <TextBox x:Name="TxtSndConeIn" Style="{StaticResource Win10TextBox}" Text="0" LostFocus="InspectorField_Changed"/>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2">
+                                        <TextBlock Text="Cono Ext.:" FontSize="10"/>
+                                        <TextBox x:Name="TxtSndConeOut" Style="{StaticResource Win10TextBox}" Text="0" LostFocus="InspectorField_Changed"/>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="4">
+                                        <TextBlock Text="Vol Ext.:" FontSize="10"/>
+                                        <TextBox x:Name="TxtSndConeVol" Style="{StaticResource Win10TextBox}" Text="127" LostFocus="InspectorField_Changed"/>
+                                    </StackPanel>
+                                </Grid>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="6"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="6"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="6"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock Text="Var. Pitch:" FontSize="10"/>
+                                        <TextBox x:Name="TxtSndPitchVar" Style="{StaticResource Win10TextBox}" Text="0" LostFocus="InspectorField_Changed"/>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2">
+                                        <TextBlock Text="Ori. X:" FontSize="10"/>
+                                        <TextBox x:Name="TxtSndConeX" Style="{StaticResource Win10TextBox}" Text="0" LostFocus="InspectorField_Changed"/>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="4">
+                                        <TextBlock Text="Ori. Y:" FontSize="10"/>
+                                        <TextBox x:Name="TxtSndConeY" Style="{StaticResource Win10TextBox}" Text="0" LostFocus="InspectorField_Changed"/>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="6">
+                                        <TextBlock Text="Ori. Z:" FontSize="10"/>
+                                        <TextBox x:Name="TxtSndConeZ" Style="{StaticResource Win10TextBox}" Text="0" LostFocus="InspectorField_Changed"/>
                                     </StackPanel>
                                 </Grid>
                             </StackPanel>

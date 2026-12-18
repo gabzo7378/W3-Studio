@@ -74,6 +74,12 @@ public class GuiTriggerElement : ObservableObject
 
     public Dictionary<string, string> Parameters { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>
+    /// Lossless Blizzard war3map.wtg v7 ECA node (including nested If/Then/Else, loops, calls, presets, and array indices).
+    /// When present, saving war3map.wtg preserves the exact native World Editor 1.27b GUI structure.
+    /// </summary>
+    public Services.WtgEca? NativeEca { get; set; }
+
     public string IconGlyph => ElementType switch
     {
         GuiTriggerElementType.Event => "⚡",
@@ -91,7 +97,8 @@ public class GuiTriggerElement : ObservableObject
             FunctionName = this.FunctionName,
             DisplayText = this.DisplayText,
             IsEnabled = this.IsEnabled,
-            Parameters = new Dictionary<string, string>(this.Parameters, StringComparer.OrdinalIgnoreCase)
+            Parameters = new Dictionary<string, string>(this.Parameters, StringComparer.OrdinalIgnoreCase),
+            NativeEca = this.NativeEca?.Clone()
         };
         return clone;
     }
@@ -112,6 +119,8 @@ public class TriggerNode : ObservableObject
     public int CategoryId { get; set; }
     public string CategoryName { get; set; } = "General";
     public int StartLineInMapJ { get; set; } = 1;
+    public bool IsCommentTrigger { get; set; }
+    public bool RunOnMapInit { get; set; }
 
     public string Name
     {
@@ -289,6 +298,8 @@ public class TriggerNode : ObservableObject
             Comment = this.Comment,
             IsEnabled = this.IsEnabled,
             IsInitiallyOn = this.IsInitiallyOn,
+            IsCommentTrigger = this.IsCommentTrigger,
+            RunOnMapInit = this.RunOnMapInit,
             IsModified = true,
             IsCustomText = this.Kind != TriggerNodeKind.GuiTrigger && this.IsCustomText
         };
@@ -312,6 +323,8 @@ public class TriggerNode : ObservableObject
         var p = ev.Parameters;
         if (p.TryGetValue("RawJass", out var rawJass) && !string.IsNullOrWhiteSpace(rawJass))
             return rawJass;
+        if (ev.NativeEca != null)
+            return Services.WtgBinaryCodec.EmitEventJass(cleanName, ev.NativeEca, Services.MapMpqService.GetOrLoadTriggerDataCatalog());
 
         string GetParam(string key, string fallback) => p.TryGetValue(key, out var v) && !string.IsNullOrWhiteSpace(v) ? v : fallback;
 
@@ -362,6 +375,8 @@ public class TriggerNode : ObservableObject
         var p = cond.Parameters;
         if (p.TryGetValue("RawJass", out var rawJass) && !string.IsNullOrWhiteSpace(rawJass))
             return rawJass;
+        if (cond.NativeEca != null)
+            return Services.WtgBinaryCodec.EmitConditionJass(cond.NativeEca, Services.MapMpqService.GetOrLoadTriggerDataCatalog());
 
         string GetParam(string key, string fallback) => p.TryGetValue(key, out var v) && !string.IsNullOrWhiteSpace(v) ? v : fallback;
 
@@ -388,6 +403,8 @@ public class TriggerNode : ObservableObject
         var p = act.Parameters;
         if (p.TryGetValue("RawJass", out var rawJass) && !string.IsNullOrWhiteSpace(rawJass))
             return rawJass;
+        if (act.NativeEca != null)
+            return Services.WtgBinaryCodec.EmitActionJass(act.NativeEca, Services.MapMpqService.GetOrLoadTriggerDataCatalog());
 
         string GetParam(string key, string fallback) => p.TryGetValue(key, out var v) && !string.IsNullOrWhiteSpace(v) ? v : fallback;
 
@@ -478,6 +495,19 @@ public class W3PlacedUnit
     public int WaygateDestinationRegionId { get; set; } = -1;
     public int ItemTablePointer { get; set; } = -1;
     public List<List<W3UnitItemDrop>> ItemDropSets { get; } = new();
+    /// <summary>
+    /// 6-slot hero/unit starting inventory persisted in war3mapUnits.doo (InventoryData) and war3map.j (UnitAddItemToSlotById).
+    /// </summary>
+    public List<W3InventorySlotItem> InventoryItems { get; } = new();
+    /// <summary>
+    /// war3mapUnits.doo random unit data mode: -1 = None, 0 = Any (Level + ItemClass), 1 = Global Table, 2 = Custom Table.
+    /// </summary>
+    public int RandomDataMode { get; set; } = -1;
+    public int RandomAnyLevel { get; set; } = 1;
+    public byte RandomAnyItemClass { get; set; }
+    public int RandomGlobalTableId { get; set; }
+    public int RandomGlobalTableColumn { get; set; }
+    public List<W3RandomUnitEntry> RandomCustomUnits { get; } = new();
     public bool IsItem { get; set; }
     public bool IsBuilding { get; set; }
 
@@ -543,6 +573,19 @@ public class W3PlacedUnit
 public class W3UnitItemDrop
 {
     public string ItemRawcode { get; set; } = string.Empty;
+    public int Chance { get; set; } = 100;
+}
+
+public class W3InventorySlotItem
+{
+    /// <summary>Zero-based WC3 inventory slot (0..5).</summary>
+    public int Slot { get; set; }
+    public string ItemRawcode { get; set; } = string.Empty;
+}
+
+public class W3RandomUnitEntry
+{
+    public string UnitRawcode { get; set; } = string.Empty;
     public int Chance { get; set; } = 100;
 }
 
@@ -1256,6 +1299,7 @@ public class MapProject : ObservableObject
     public bool HasAiEdits { get; set; }
 
     public W3AiData? AiData { get; set; }
+    public Services.WtgDocument? NativeWtgDocument { get; set; }
     public ObservableCollection<W3SoundEntry> Sounds { get; } = new();
 
     public List<InitialEntityPathingSnapshot> InitialPathingFootprints { get; } = new();
@@ -1329,6 +1373,13 @@ public sealed class W3SoundEntry : ObservableObject
     private float _minDistance = 600f;
     private float _maxDistance = 3500f;
     private float _distanceCutoff = 3000f;
+    private float _pitchVariance;
+    private float _coneAngleInside;
+    private float _coneAngleOutside;
+    private int _coneOutsideVolume = 127;
+    private float _coneOrientationX;
+    private float _coneOrientationY;
+    private float _coneOrientationZ;
 
     public string Name
     {
@@ -1424,6 +1475,48 @@ public sealed class W3SoundEntry : ObservableObject
     {
         get => _distanceCutoff;
         set { _distanceCutoff = value; OnPropertyChanged(); }
+    }
+
+    public float PitchVariance
+    {
+        get => _pitchVariance;
+        set { _pitchVariance = value; OnPropertyChanged(); }
+    }
+
+    public float ConeAngleInside
+    {
+        get => _coneAngleInside;
+        set { _coneAngleInside = value; OnPropertyChanged(); }
+    }
+
+    public float ConeAngleOutside
+    {
+        get => _coneAngleOutside;
+        set { _coneAngleOutside = value; OnPropertyChanged(); }
+    }
+
+    public int ConeOutsideVolume
+    {
+        get => _coneOutsideVolume;
+        set { _coneOutsideVolume = value; OnPropertyChanged(); }
+    }
+
+    public float ConeOrientationX
+    {
+        get => _coneOrientationX;
+        set { _coneOrientationX = value; OnPropertyChanged(); }
+    }
+
+    public float ConeOrientationY
+    {
+        get => _coneOrientationY;
+        set { _coneOrientationY = value; OnPropertyChanged(); }
+    }
+
+    public float ConeOrientationZ
+    {
+        get => _coneOrientationZ;
+        set { _coneOrientationZ = value; OnPropertyChanged(); }
     }
 
     public string TypeBadge => IsMusic ? "🎵 Música" : (Is3DSound ? "🔊 3D" : "🔉 2D");

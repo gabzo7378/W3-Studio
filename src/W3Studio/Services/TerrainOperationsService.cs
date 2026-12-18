@@ -2,9 +2,12 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Numerics;
 using System.Text;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using War3Net.Build.Common;
+using War3Net.Build.Info;
 using W3Studio.Models;
 
 namespace W3Studio.Services;
@@ -372,6 +375,581 @@ public static class TerrainOperationsService
             counts[texIdx]++;
         }
         return counts;
+    }
+
+    public sealed record MapResizeResult(
+        int OldCellsWidth,
+        int OldCellsHeight,
+        int NewCellsWidth,
+        int NewCellsHeight,
+        float ShiftWorldX,
+        float ShiftWorldY,
+        int ShiftedUnits,
+        int ShiftedDoodads,
+        int ShiftedRegions,
+        int ShiftedCameras);
+
+    public sealed class TerrainClipboardBlock
+    {
+        public int WidthCorners { get; init; }
+        public int HeightCorners { get; init; }
+        public int OriginCornerX { get; init; }
+        public int OriginCornerY { get; init; }
+        public byte[] Corners7Bytes { get; init; } = Array.Empty<byte>();
+        public List<(float RelX, float RelY, W3PlacedUnit Unit)> Units { get; } = new();
+        public List<(float RelX, float RelY, W3PlacedDoodad Doodad)> Doodads { get; } = new();
+    }
+
+    /// <summary>
+    /// Expands or crops the map in official World Editor 1.27b multiples of 32 cells on each edge,
+    /// synchronizing war3map.w3e, war3map.wpm, war3map.shd, war3map.w3i (CameraBounds &amp; Complements),
+    /// and world coordinates of all placed units, doodads, regions, cameras, and player start locations.
+    /// </summary>
+    public static MapResizeResult ResizeMapTerrain(
+        MapProject project,
+        int deltaLeftCells,
+        int deltaRightCells,
+        int deltaBottomCells,
+        int deltaTopCells,
+        int? compLeft = null,
+        int? compRight = null,
+        int? compBottom = null,
+        int? compTop = null)
+    {
+        var t = project?.Terrain ?? throw new ArgumentNullException(nameof(project));
+        var oldRaw = t.RawW3eBytes ?? throw new InvalidOperationException("El mapa no tiene datos de terreno (war3map.w3e).");
+
+        if (deltaLeftCells % 32 != 0 || deltaRightCells % 32 != 0 ||
+            deltaBottomCells % 32 != 0 || deltaTopCells % 32 != 0)
+        {
+            throw new ArgumentException("Los cambios de tamaño del mapa deben ser múltiplos exactos de 32 celdas (regla de Warcraft III 1.27b).");
+        }
+
+        int oldW = t.GridWidth;
+        int oldH = t.GridHeight;
+        int oldCellsW = oldW - 1;
+        int oldCellsH = oldH - 1;
+        int newCellsW = oldCellsW + deltaLeftCells + deltaRightCells;
+        int newCellsH = oldCellsH + deltaBottomCells + deltaTopCells;
+
+        if (newCellsW < 32 || newCellsW > 480 || newCellsH < 32 || newCellsH > 480)
+        {
+            throw new ArgumentOutOfRangeException(nameof(deltaLeftCells),
+                $"El tamaño resultante ({newCellsW}×{newCellsH}) está fuera del rango soportado (32×32 a 480×480).");
+        }
+
+        int headerLen = TerrainBrushService.GetW3eCornerDataOffset(oldRaw);
+        if (headerLen < 37 || oldRaw.Length < headerLen + oldW * oldH * 7)
+            throw new InvalidOperationException("Cabecera war3map.w3e inválida.");
+
+        int newW = newCellsW + 1;
+        int newH = newCellsH + 1;
+        float oldOffsetX = t.OffsetX;
+        float oldOffsetY = t.OffsetY;
+        float newOffsetX = -newCellsW * 64f;
+        float newOffsetY = -newCellsH * 64f;
+
+        // World shift so every preserved corner (oldX -> oldX + deltaLeftCells) stays anchored under its entities
+        float shiftX = (newOffsetX + deltaLeftCells * 128f) - oldOffsetX;
+        float shiftY = (newOffsetY + deltaBottomCells * 128f) - oldOffsetY;
+
+        // 1. Rebuild war3map.w3e with exact header + resized 7-byte corners
+        int dimsOffset = headerLen - 16; // width(4) + height(4) + offsetX(4) + offsetY(4)
+        var newW3e = new byte[headerLen + newW * newH * 7];
+        Buffer.BlockCopy(oldRaw, 0, newW3e, 0, dimsOffset);
+        Buffer.BlockCopy(BitConverter.GetBytes(newW), 0, newW3e, dimsOffset, 4);
+        Buffer.BlockCopy(BitConverter.GetBytes(newH), 0, newW3e, dimsOffset + 4, 4);
+        Buffer.BlockCopy(BitConverter.GetBytes(newOffsetX), 0, newW3e, dimsOffset + 8, 4);
+        Buffer.BlockCopy(BitConverter.GetBytes(newOffsetY), 0, newW3e, dimsOffset + 12, 4);
+
+        for (int ny = 0; ny < newH; ny++)
+        {
+            int srcY = Math.Clamp(ny - deltaBottomCells, 0, oldH - 1);
+            bool outsideY = (ny - deltaBottomCells) < 0 || (ny - deltaBottomCells) >= oldH;
+            for (int nx = 0; nx < newW; nx++)
+            {
+                int srcX = Math.Clamp(nx - deltaLeftCells, 0, oldW - 1);
+                bool outsideX = (nx - deltaLeftCells) < 0 || (nx - deltaLeftCells) >= oldW;
+                int srcOff = headerLen + (srcY * oldW + srcX) * 7;
+                int dstOff = headerLen + (ny * newW + nx) * 7;
+                Buffer.BlockCopy(oldRaw, srcOff, newW3e, dstOff, 7);
+
+                if (outsideX || outsideY)
+                {
+                    // Clear ramp flag on extrapolated border corners so newly added areas stay clean
+                    newW3e[dstOff + 4] &= unchecked((byte)~0x10);
+                }
+            }
+        }
+
+        // Update W3TerrainData in-memory arrays
+        t.GridWidth = newW;
+        t.GridHeight = newH;
+        t.OffsetX = newOffsetX;
+        t.OffsetY = newOffsetY;
+        t.RawW3eBytes = newW3e;
+        t.GroundHeights = new float[newW, newH];
+        t.TextureIndices = new byte[newW, newH];
+        t.CliffLevels = new byte[newW, newH];
+        t.WaterFlags = new bool[newW, newH];
+        t.WaterDepths = new float[newW, newH];
+        t.RampFlags = new bool[newW, newH];
+        t.BoundaryFlags = new bool[newW, newH];
+
+        for (int ny = 0; ny < newH; ny++)
+        {
+            for (int nx = 0; nx < newW; nx++)
+            {
+                int off = headerLen + (ny * newW + nx) * 7;
+                TerrainBrushService.SyncCornerArraysFromRaw(t, newW3e, nx, ny, off);
+            }
+        }
+
+        project.RawMpqFiles["war3map.w3e"] = newW3e;
+
+        // 2. Resize war3map.wpm (4x4 pathing subcells per terrain cell)
+        int oldWpmW = oldCellsW * 4;
+        int oldWpmH = oldCellsH * 4;
+        int newWpmW = newCellsW * 4;
+        int newWpmH = newCellsH * 4;
+        var newWpm = new byte[16 + newWpmW * newWpmH];
+        Encoding.ASCII.GetBytes("MP3W").CopyTo(newWpm, 0);
+        BitConverter.GetBytes(0).CopyTo(newWpm, 4);
+        BitConverter.GetBytes(newWpmW).CopyTo(newWpm, 8);
+        BitConverter.GetBytes(newWpmH).CopyTo(newWpm, 12);
+
+        if (project.RawMpqFiles.TryGetValue("war3map.wpm", out var oldWpm) &&
+            oldWpm != null && oldWpm.Length >= 16 + oldWpmW * oldWpmH)
+        {
+            int shiftSubX = deltaLeftCells * 4;
+            int shiftSubY = deltaBottomCells * 4;
+            for (int ny = 0; ny < newWpmH; ny++)
+            {
+                int sy = ny - shiftSubY;
+                if (sy < 0 || sy >= oldWpmH) continue;
+                for (int nx = 0; nx < newWpmW; nx++)
+                {
+                    int sx = nx - shiftSubX;
+                    if (sx < 0 || sx >= oldWpmW) continue;
+                    newWpm[16 + ny * newWpmW + nx] = oldWpm[16 + sy * oldWpmW + sx];
+                }
+            }
+        }
+        project.RawMpqFiles["war3map.wpm"] = newWpm;
+
+        // 3. Resize war3map.shd (4x4 1-byte shadow subcells per terrain cell)
+        var newShd = new byte[newWpmW * newWpmH];
+        var oldShd = project.RawMpqFiles.TryGetValue("war3map.shd", out var rawShd) ? rawShd : null;
+        if (oldShd != null && oldShd.Length >= oldWpmW * oldWpmH)
+        {
+            int shiftSubX = deltaLeftCells * 4;
+            int shiftSubY = deltaBottomCells * 4;
+            for (int ny = 0; ny < newWpmH; ny++)
+            {
+                int sy = ny - shiftSubY;
+                if (sy < 0 || sy >= oldWpmH) continue;
+                for (int nx = 0; nx < newWpmW; nx++)
+                {
+                    int sx = nx - shiftSubX;
+                    if (sx < 0 || sx >= oldWpmW) continue;
+                    newShd[ny * newWpmW + nx] = oldShd[sy * oldWpmW + sx];
+                }
+            }
+        }
+        project.RawMpqFiles["war3map.shd"] = newShd;
+
+        // 4. Shift placed units, doodads, regions, cameras, and player start locations
+        float minWorldX = t.OffsetX;
+        float maxWorldX = t.MaxX;
+        float minWorldY = t.OffsetY;
+        float maxWorldY = t.MaxY;
+
+        int shiftedUnits = 0;
+        foreach (var u in project.PlacedUnits)
+        {
+            u.X = Math.Clamp(u.X + shiftX, minWorldX, maxWorldX);
+            u.Y = Math.Clamp(u.Y + shiftY, minWorldY, maxWorldY);
+            shiftedUnits++;
+        }
+
+        int shiftedDoodads = 0;
+        foreach (var d in project.PlacedDoodads)
+        {
+            d.X = Math.Clamp(d.X + shiftX, minWorldX, maxWorldX);
+            d.Y = Math.Clamp(d.Y + shiftY, minWorldY, maxWorldY);
+            shiftedDoodads++;
+        }
+
+        int shiftedRegions = 0;
+        foreach (var r in project.Regions)
+        {
+            r.Left = Math.Clamp(r.Left + shiftX, minWorldX, maxWorldX);
+            r.Right = Math.Clamp(r.Right + shiftX, minWorldX, maxWorldX);
+            r.Bottom = Math.Clamp(r.Bottom + shiftY, minWorldY, maxWorldY);
+            r.Top = Math.Clamp(r.Top + shiftY, minWorldY, maxWorldY);
+            shiftedRegions++;
+        }
+
+        int shiftedCameras = 0;
+        foreach (var c in project.Cameras)
+        {
+            c.TargetX = Math.Clamp(c.TargetX + shiftX, minWorldX, maxWorldX);
+            c.TargetY = Math.Clamp(c.TargetY + shiftY, minWorldY, maxWorldY);
+            shiftedCameras++;
+        }
+
+        // 5. Sync MapInfo (war3map.w3i): Player start positions, CameraBoundsComplements, PlayableMapArea, CameraBounds
+        if (project.MapInfo != null)
+        {
+            foreach (var p in project.MapInfo.Players)
+            {
+                p.StartPosition = new Vector2(
+                    Math.Clamp(p.StartPosition.X + shiftX, minWorldX, maxWorldX),
+                    Math.Clamp(p.StartPosition.Y + shiftY, minWorldY, maxWorldY));
+            }
+
+            var oldComp = project.MapInfo.CameraBoundsComplements;
+            int cL = compLeft ?? (oldComp?.Left > 0 ? oldComp.Left : 6);
+            int cR = compRight ?? (oldComp?.Right > 0 ? oldComp.Right : 6);
+            int cB = compBottom ?? (oldComp?.Bottom > 0 ? oldComp.Bottom : 4);
+            int cT = compTop ?? (oldComp?.Top > 0 ? oldComp.Top : 4);
+            UpdateCameraBounds(project, cL, cR, cB, cT);
+        }
+
+        project.HasTerrainEdits = true;
+        project.HasScenarioEdits = true;
+        project.HasUnitDoodadEdits = true;
+
+        return new MapResizeResult(
+            oldCellsW, oldCellsH,
+            newCellsW, newCellsH,
+            shiftX, shiftY,
+            shiftedUnits, shiftedDoodads, shiftedRegions, shiftedCameras);
+    }
+
+    /// <summary>
+    /// Updates war3map.w3i CameraBoundsComplements, PlayableMapAreaWidth/Height, and CameraBounds quadrilateral
+    /// according to Warcraft III 1.27b's exact cell margin rules.
+    /// </summary>
+    public static void UpdateCameraBounds(MapProject project, int compLeft, int compRight, int compBottom, int compTop)
+    {
+        if (project?.MapInfo == null)
+            return;
+
+        var t = project.Terrain;
+        int cellsW = Math.Max(32, t.GridWidth - 1);
+        int cellsH = Math.Max(32, t.GridHeight - 1);
+
+        int cL = Math.Clamp(compLeft, 0, Math.Max(0, cellsW / 2 - 4));
+        int cR = Math.Clamp(compRight, 0, Math.Max(0, cellsW / 2 - 4));
+        int cB = Math.Clamp(compBottom, 0, Math.Max(0, cellsH / 2 - 4));
+        int cT = Math.Clamp(compTop, 0, Math.Max(0, cellsH / 2 - 4));
+
+        var info = project.MapInfo;
+        info.CameraBoundsComplements = new RectangleMargins(cL, cR, cB, cT);
+        info.PlayableMapAreaWidth = Math.Max(8, cellsW - cL - cR);
+        info.PlayableMapAreaHeight = Math.Max(8, cellsH - cB - cT);
+
+        float minX = t.OffsetX + cL * 128f;
+        float maxX = t.OffsetX + (cellsW - cR) * 128f;
+        float minY = t.OffsetY + cB * 128f;
+        float maxY = t.OffsetY + (cellsH - cT) * 128f;
+
+        // WC3 WE shrinks camera bounds by 2 tiles (256u) inside playable bounds on each side
+        float camMinX = Math.Min(maxX, minX + 256f);
+        float camMaxX = Math.Max(camMinX, maxX - 256f);
+        float camMinY = Math.Min(maxY, minY + 256f);
+        float camMaxY = Math.Max(camMinY, maxY - 256f);
+
+        info.CameraBounds = new Quadrilateral(
+            new Vector2(camMinX, camMinY),
+            new Vector2(camMaxX, camMaxY),
+            new Vector2(camMinX, camMaxY),
+            new Vector2(camMaxX, camMinY));
+        project.HasScenarioEdits = true;
+    }
+
+    /// <summary>
+    /// Copies a rectangular block of war3map.w3e 7-byte terrain corners (heights, water, textures, blight,
+    /// cliff layers, ramps, variations) and optionally all units &amp; doodads inside the block bounds.
+    /// </summary>
+    public static TerrainClipboardBlock CopyTerrainBlock(
+        MapProject project,
+        int minCornerX,
+        int minCornerY,
+        int maxCornerX,
+        int maxCornerY,
+        bool includeEntities = true)
+    {
+        var t = project?.Terrain ?? throw new ArgumentNullException(nameof(project));
+        var raw = t.RawW3eBytes ?? throw new InvalidOperationException("El mapa no tiene datos de terreno (war3map.w3e).");
+        int w = t.GridWidth;
+        int h = t.GridHeight;
+        int headerLen = TerrainBrushService.GetW3eCornerDataOffset(raw);
+        if (headerLen < 0 || raw.Length < headerLen + w * h * 7)
+            throw new InvalidOperationException("Cabecera war3map.w3e inválida.");
+
+        int x0 = Math.Clamp(Math.Min(minCornerX, maxCornerX), 0, w - 1);
+        int x1 = Math.Clamp(Math.Max(minCornerX, maxCornerX), 0, w - 1);
+        int y0 = Math.Clamp(Math.Min(minCornerY, maxCornerY), 0, h - 1);
+        int y1 = Math.Clamp(Math.Max(minCornerY, maxCornerY), 0, h - 1);
+
+        int bw = x1 - x0 + 1;
+        int bh = y1 - y0 + 1;
+        var bytes = new byte[bw * bh * 7];
+
+        for (int ly = 0; ly < bh; ly++)
+        {
+            for (int lx = 0; lx < bw; lx++)
+            {
+                int srcOff = headerLen + ((y0 + ly) * w + (x0 + lx)) * 7;
+                int dstOff = (ly * bw + lx) * 7;
+                Buffer.BlockCopy(raw, srcOff, bytes, dstOff, 7);
+            }
+        }
+
+        var block = new TerrainClipboardBlock
+        {
+            WidthCorners = bw,
+            HeightCorners = bh,
+            OriginCornerX = x0,
+            OriginCornerY = y0,
+            Corners7Bytes = bytes
+        };
+
+        if (includeEntities)
+        {
+            float worldMinX = t.OffsetX + x0 * 128f;
+            float worldMaxX = t.OffsetX + x1 * 128f;
+            float worldMinY = t.OffsetY + y0 * 128f;
+            float worldMaxY = t.OffsetY + y1 * 128f;
+
+            foreach (var u in project.PlacedUnits)
+            {
+                if (u.IsStartLocation) continue;
+                if (u.X >= worldMinX && u.X <= worldMaxX && u.Y >= worldMinY && u.Y <= worldMaxY)
+                {
+                    block.Units.Add((u.X - worldMinX, u.Y - worldMinY, CloneUnitShallow(u)));
+                }
+            }
+
+            foreach (var d in project.PlacedDoodads)
+            {
+                if (d.X >= worldMinX && d.X <= worldMaxX && d.Y >= worldMinY && d.Y <= worldMaxY)
+                {
+                    block.Doodads.Add((d.X - worldMinX, d.Y - worldMinY, CloneDoodadShallow(d)));
+                }
+            }
+        }
+
+        return block;
+    }
+
+    /// <summary>
+    /// Pastes a previously copied <see cref="TerrainClipboardBlock"/> into <paramref name="project"/> at
+    /// (<paramref name="targetCornerX"/>, <paramref name="targetCornerY"/>), returning a <see cref="TerrainDabResult"/>
+    /// plus before/after byte patches for Undo/Redo and the newly created units/doodads.
+    /// </summary>
+    public static TerrainDabResult PasteTerrainBlock(
+        MapProject project,
+        int targetCornerX,
+        int targetCornerY,
+        TerrainClipboardBlock block,
+        bool pasteEntities,
+        out List<(int CornerIndex, byte[] Bytes7)> undoBefore,
+        out List<(int CornerIndex, byte[] Bytes7)> undoAfter,
+        out List<W3PlacedUnit> pastedUnits,
+        out List<W3PlacedDoodad> pastedDoodads)
+    {
+        undoBefore = new List<(int, byte[])>();
+        undoAfter = new List<(int, byte[])>();
+        pastedUnits = new List<W3PlacedUnit>();
+        pastedDoodads = new List<W3PlacedDoodad>();
+
+        var result = new TerrainDabResult();
+        var t = project?.Terrain ?? throw new ArgumentNullException(nameof(project));
+        var raw = t.RawW3eBytes ?? throw new InvalidOperationException("El mapa no tiene datos de terreno (war3map.w3e).");
+        if (block == null || block.WidthCorners <= 0 || block.HeightCorners <= 0)
+            return result;
+
+        int w = t.GridWidth;
+        int h = t.GridHeight;
+        int headerLen = TerrainBrushService.GetW3eCornerDataOffset(raw);
+        if (headerLen < 0 || raw.Length < headerLen + w * h * 7)
+            return result;
+
+        int maxGroundIdx = Math.Max(0, t.GroundTiles.Count - 1);
+        int maxCliffIdx = Math.Max(0, t.CliffTiles.Count - 1);
+        int dirtyMinX = int.MaxValue, dirtyMaxX = int.MinValue;
+        int dirtyMinY = int.MaxValue, dirtyMaxY = int.MinValue;
+
+        for (int ly = 0; ly < block.HeightCorners; ly++)
+        {
+            int dy = targetCornerY + ly;
+            if (dy < 0 || dy >= h) continue;
+            for (int lx = 0; lx < block.WidthCorners; lx++)
+            {
+                int dx = targetCornerX + lx;
+                if (dx < 0 || dx >= w) continue;
+
+                int cornerIdx = dy * w + dx;
+                int dstOff = headerLen + cornerIdx * 7;
+                int srcOff = (ly * block.WidthCorners + lx) * 7;
+
+                var before = new byte[7];
+                Buffer.BlockCopy(raw, dstOff, before, 0, 7);
+
+                var after = new byte[7];
+                Buffer.BlockCopy(block.Corners7Bytes, srcOff, after, 0, 7);
+
+                // Clamp ground & cliff texture indices to destination tileset palette
+                int gTex = Math.Clamp(after[4] & 0x0F, 0, maxGroundIdx);
+                after[4] = (byte)((after[4] & 0xF0) | gTex);
+                int cTex = Math.Clamp((after[6] >> 4) & 0x0F, 0, maxCliffIdx);
+                after[6] = (byte)((cTex << 4) | (after[6] & 0x0F));
+
+                bool changed = false;
+                for (int b = 0; b < 7; b++)
+                {
+                    if (before[b] != after[b]) { changed = true; break; }
+                }
+                if (!changed) continue;
+
+                if (before[6] != after[6] || ((before[4] & 0x50) != (after[4] & 0x50)) ||
+                    (BitConverter.ToUInt16(before, 2) != BitConverter.ToUInt16(after, 2) && (after[4] & 0x40) != 0))
+                {
+                    result.CliffsChanged = true;
+                }
+
+                Buffer.BlockCopy(after, 0, raw, dstOff, 7);
+                undoBefore.Add((cornerIdx, before));
+                undoAfter.Add((cornerIdx, after));
+                result.Patches.Add(TerrainBrushService.SyncCornerArraysFromRaw(t, raw, dx, dy, dstOff));
+                result.Modified = true;
+
+                dirtyMinX = Math.Min(dirtyMinX, dx);
+                dirtyMaxX = Math.Max(dirtyMaxX, dx);
+                dirtyMinY = Math.Min(dirtyMinY, dy);
+                dirtyMaxY = Math.Max(dirtyMaxY, dy);
+            }
+        }
+
+        if (result.Modified)
+        {
+            result.MinX = dirtyMinX;
+            result.MaxX = dirtyMaxX;
+            result.MinY = dirtyMinY;
+            result.MaxY = dirtyMaxY;
+            project.HasTerrainEdits = true;
+            project.RawMpqFiles["war3map.w3e"] = raw;
+        }
+
+        if (pasteEntities)
+        {
+            float targetOriginX = t.OffsetX + targetCornerX * 128f;
+            float targetOriginY = t.OffsetY + targetCornerY * 128f;
+            int nextUnitNum = project.PlacedUnits.Count > 0 ? project.PlacedUnits.Max(u => u.CreationNumber) + 1 : 0;
+            int nextDoodadNum = project.PlacedDoodads.Count > 0 ? project.PlacedDoodads.Max(d => d.CreationNumber) + 1 : 0;
+
+            foreach (var (relX, relY, srcUnit) in block.Units)
+            {
+                float wx = targetOriginX + relX;
+                float wy = targetOriginY + relY;
+                if (wx < t.OffsetX || wx > t.MaxX || wy < t.OffsetY || wy > t.MaxY)
+                    continue;
+                var clone = CloneUnitShallow(srcUnit);
+                clone.CreationNumber = nextUnitNum++;
+                clone.X = wx;
+                clone.Y = wy;
+                project.PlacedUnits.Add(clone);
+                pastedUnits.Add(clone);
+            }
+
+            foreach (var (relX, relY, srcDoodad) in block.Doodads)
+            {
+                float wx = targetOriginX + relX;
+                float wy = targetOriginY + relY;
+                if (wx < t.OffsetX || wx > t.MaxX || wy < t.OffsetY || wy > t.MaxY)
+                    continue;
+                var clone = CloneDoodadShallow(srcDoodad);
+                clone.CreationNumber = nextDoodadNum++;
+                clone.X = wx;
+                clone.Y = wy;
+                project.PlacedDoodads.Add(clone);
+                pastedDoodads.Add(clone);
+            }
+
+            if (pastedUnits.Count > 0 || pastedDoodads.Count > 0)
+                project.HasUnitDoodadEdits = true;
+        }
+
+        return result;
+    }
+
+    private static W3PlacedUnit CloneUnitShallow(W3PlacedUnit src)
+    {
+        var copy = new W3PlacedUnit
+        {
+            Rawcode = src.Rawcode,
+            Name = src.Name,
+            CreationNumber = src.CreationNumber,
+            Variation = src.Variation,
+            PlayerId = src.PlayerId,
+            X = src.X,
+            Y = src.Y,
+            Z = src.Z,
+            AngleRadians = src.AngleRadians,
+            Scale = src.Scale,
+            ScaleY = src.ScaleY,
+            ScaleZ = src.ScaleZ,
+            Flags = src.Flags,
+            HP = src.HP,
+            MP = src.MP,
+            GoldAmount = src.GoldAmount,
+            TargetAcquisition = src.TargetAcquisition,
+            Level = src.Level,
+            HeroStrength = src.HeroStrength,
+            HeroAgility = src.HeroAgility,
+            HeroIntelligence = src.HeroIntelligence,
+            CustomPlayerColorId = src.CustomPlayerColorId,
+            WaygateDestinationRegionId = src.WaygateDestinationRegionId,
+            ItemTablePointer = src.ItemTablePointer,
+            RandomDataMode = src.RandomDataMode,
+            RandomAnyLevel = src.RandomAnyLevel,
+            RandomAnyItemClass = src.RandomAnyItemClass,
+            RandomGlobalTableId = src.RandomGlobalTableId,
+            RandomGlobalTableColumn = src.RandomGlobalTableColumn,
+            IsItem = src.IsItem,
+            IsBuilding = src.IsBuilding
+        };
+        foreach (var set in src.ItemDropSets)
+            copy.ItemDropSets.Add(set.Select(i => new W3UnitItemDrop { ItemRawcode = i.ItemRawcode, Chance = i.Chance }).ToList());
+        foreach (var inv in src.InventoryItems)
+            copy.InventoryItems.Add(new W3InventorySlotItem { Slot = inv.Slot, ItemRawcode = inv.ItemRawcode });
+        foreach (var ru in src.RandomCustomUnits)
+            copy.RandomCustomUnits.Add(new W3RandomUnitEntry { UnitRawcode = ru.UnitRawcode, Chance = ru.Chance });
+        return copy;
+    }
+
+    private static W3PlacedDoodad CloneDoodadShallow(W3PlacedDoodad src)
+    {
+        return new W3PlacedDoodad
+        {
+            Rawcode = src.Rawcode,
+            Name = src.Name,
+            CreationNumber = src.CreationNumber,
+            Variation = src.Variation,
+            X = src.X,
+            Y = src.Y,
+            Z = src.Z,
+            AngleRadians = src.AngleRadians,
+            Scale = src.Scale,
+            ScaleY = src.ScaleY,
+            ScaleZ = src.ScaleZ,
+            Flags = src.Flags,
+            Life = src.Life,
+            IsDestructible = src.IsDestructible
+        };
     }
 }
 

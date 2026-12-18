@@ -52,6 +52,7 @@
     rightDownX: 0,
     rightDownY: 0
   };
+  window.__w3sCameraState = cameraState;
 
   const brushState = {
     active: false,
@@ -96,10 +97,18 @@
     showRegions: false,
     showCameras: false,
     showGrid: false,
+    gridLevel: 0, // WE 1.27b G cycle: 0=Off, 1=Small (128), 2=Medium (512), 3=Large (2048)
     showPathing: false,
     showBounds: false,
     showWeather: true,
-    weatherOverride: ''
+    weatherOverride: '',
+    showFog: true,
+    showLighting: true,
+    showShadows: true,
+    showWater: true,
+    showSky: true,
+    terrainMode: 0, // WE 1.27b T cycle: 0=Textured, 1=Wireframe, 2=Hidden
+    lockGameView: false
   };
 
   const regionState = {
@@ -178,14 +187,18 @@
   function computeMinimapFrustumCorners() {
     if (!viewer || !viewer.map || !viewer.map.worldScene || !canvas) return null;
     let cam = viewer.map.worldScene.camera;
-    if (!cam || !cam.viewProjectionMatrix) return null;
+    if (!cam) return null;
+    if (typeof cam.update === 'function') {
+      cam.update();
+    }
+    if (!cam.viewProjectionMatrix) return null;
     let invVP = invertMat4(cam.viewProjectionMatrix);
     if (!invVP) return null;
 
     let w = Math.max(100, canvas.clientWidth || canvas.width || 800);
     let h = Math.max(100, canvas.clientHeight || canvas.height || 600);
     let planeZ = cameraState.target[2] || 0;
-    let maxReach = Math.max(1200, Math.min(18000, cameraState.distance * 2.45));
+    let maxReach = Math.max(2500, Math.min(28000, cameraState.distance * 4.5));
 
     let screenCorners = [
       [0, 0],
@@ -200,8 +213,8 @@
       let sy = screenCorners[i][1];
       let ndcX = (sx / w) * 2 - 1;
       let ndcY = 1 - (sy / h) * 2;
-      let p0 = unprojectNdc(invVP, ndcX, ndcY, -1);
-      let p1 = unprojectNdc(invVP, ndcX, ndcY, 1);
+      let p0 = unprojectNdc(ndcX, ndcY, -1, invVP);
+      let p1 = unprojectNdc(ndcX, ndcY, 1, invVP);
       let dx = p1[0] - p0[0];
       let dy = p1[1] - p0[1];
       let dz = p1[2] - p0[2];
@@ -209,14 +222,15 @@
       dx /= len; dy /= len; dz /= len;
 
       let wx, wy;
-      if (dz < -0.04) {
-        let t = Math.min(maxReach, Math.max(50, (planeZ - p0[2]) / dz));
+      if (dz < -0.02) {
+        let t = Math.min(maxReach, Math.max(20, (planeZ - p0[2]) / dz));
         wx = p0[0] + dx * t;
         wy = p0[1] + dy * t;
       } else {
         wx = p0[0] + dx * maxReach;
         wy = p0[1] + dy * maxReach;
       }
+      if (!Number.isFinite(wx) || !Number.isFinite(wy)) return null;
       result.push(wx, wy);
     }
     return result;
@@ -252,7 +266,7 @@
     if (!viewer || !viewer.map || !viewer.map.worldScene) return;
 
     let scene = viewer.map.worldScene;
-    let phi = Math.min(Math.max(0.05, cameraState.verticalAngle), Math.PI / 2 - 0.04);
+    let phi = Math.min(Math.max(0.015, cameraState.verticalAngle), Math.PI / 2 - 0.04);
     cameraState.verticalAngle = phi;
     let theta = cameraState.horizontalAngle;
     let d = cameraState.distance;
@@ -262,6 +276,9 @@
     let z = d * Math.cos(phi) + cameraState.target[2];
 
     scene.camera.moveToAndFace([x, y, z], cameraState.target, [0, 0, 1]);
+    if (typeof scene.camera.update === 'function') {
+      scene.camera.update();
+    }
     notifyCameraViewChanged();
   }
 
@@ -279,6 +296,10 @@
     if (viewer && viewer.map && viewer.map.worldScene) {
       viewer.map.worldScene.viewport = [0, 0, w, h];
       viewer.map.worldScene.camera.perspective(Math.PI / 4, w / h, 100, 35000);
+      if (typeof viewer.map.worldScene.camera.update === 'function') {
+        viewer.map.worldScene.camera.update();
+      }
+      notifyCameraViewChanged();
     }
   }
 
@@ -510,45 +531,82 @@
 
   function drawTerrainGridOverlay(vp, hasHeight) {
     if (!viewer || !viewer.map || !viewer.map.centerOffset || !viewer.map.mapSize) return;
+    const level = layerState.terrainMode === 1
+      ? 1
+      : (layerState.gridLevel > 0 ? layerState.gridLevel : (layerState.showGrid ? 1 : 0));
+    if (level <= 0) return;
+
     let ox = viewer.map.centerOffset[0];
     let oy = viewer.map.centerOffset[1];
     let maxWx = ox + (viewer.map.mapSize[0] - 1) * 128;
     let maxWy = oy + (viewer.map.mapSize[1] - 1) * 128;
 
-    let step = cameraState.distance > 5200 ? 512 : 128;
-    let span = Math.min(4608, Math.max(1792, cameraState.distance * 1.15));
-    let minX = Math.max(ox, Math.floor((cameraState.target[0] - span - ox) / step) * step + ox);
-    let maxX = Math.min(maxWx, Math.ceil((cameraState.target[0] + span - ox) / step) * step + ox);
-    let minY = Math.max(oy, Math.floor((cameraState.target[1] - span - oy) / step) * step + oy);
-    let maxY = Math.min(maxWy, Math.ceil((cameraState.target[1] + span - oy) / step) * step + oy);
-    let sub = Math.max(4, Math.round((maxX - minX) / 512));
+    let span = Math.min(6144, Math.max(2048, cameraState.distance * 1.25));
+    let sub = Math.max(4, Math.round((span * 2) / 512));
 
     overlayCtx.save();
-    overlayCtx.lineWidth = 1;
-    overlayCtx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
-    overlayCtx.beginPath();
-    for (let x = minX; x <= maxX; x += step) {
-      if (Math.round(x - ox) % 512 === 0) continue;
-      drawProjectedSegment(x, minY, x, maxY, sub, hasHeight, vp);
-    }
-    for (let y = minY; y <= maxY; y += step) {
-      if (Math.round(y - oy) % 512 === 0) continue;
-      drawProjectedSegment(minX, y, maxX, y, sub, hasHeight, vp);
-    }
-    overlayCtx.stroke();
 
-    overlayCtx.strokeStyle = 'rgba(110, 215, 255, 0.44)';
-    overlayCtx.lineWidth = 1.3;
-    overlayCtx.beginPath();
-    let majorMinX = Math.max(ox, Math.floor((minX - ox) / 512) * 512 + ox);
-    let majorMinY = Math.max(oy, Math.floor((minY - oy) / 512) * 512 + oy);
-    for (let x = majorMinX; x <= maxX; x += 512) {
-      drawProjectedSegment(x, minY, x, maxY, sub, hasHeight, vp);
+    // Level 1: Small 128-unit tile grid (soft gray, or bright cyan-green in Wireframe mode)
+    if (level === 1 && cameraState.distance <= 5600) {
+      let minX = Math.max(ox, Math.floor((cameraState.target[0] - span - ox) / 128) * 128 + ox);
+      let maxX = Math.min(maxWx, Math.ceil((cameraState.target[0] + span - ox) / 128) * 128 + ox);
+      let minY = Math.max(oy, Math.floor((cameraState.target[1] - span - oy) / 128) * 128 + oy);
+      let maxY = Math.min(maxWy, Math.ceil((cameraState.target[1] + span - oy) / 128) * 128 + oy);
+      overlayCtx.lineWidth = layerState.terrainMode === 1 ? 1.15 : 1;
+      overlayCtx.strokeStyle = layerState.terrainMode === 1
+        ? 'rgba(120, 240, 180, 0.55)'
+        : 'rgba(220, 225, 235, 0.22)';
+      overlayCtx.beginPath();
+      for (let x = minX; x <= maxX; x += 128) {
+        if (Math.round(x - ox) % 512 === 0) continue;
+        drawProjectedSegment(x, minY, x, maxY, sub, hasHeight, vp);
+      }
+      for (let y = minY; y <= maxY; y += 128) {
+        if (Math.round(y - oy) % 512 === 0) continue;
+        drawProjectedSegment(minX, y, maxX, y, sub, hasHeight, vp);
+      }
+      overlayCtx.stroke();
     }
-    for (let y = majorMinY; y <= maxY; y += 512) {
-      drawProjectedSegment(minX, y, maxX, y, sub, hasHeight, vp);
+
+    // Level 1 & 2: Medium 512-unit (4x4 cell) grid — classic WE white lines
+    if (level <= 2) {
+      let minX = Math.max(ox, Math.floor((cameraState.target[0] - span - ox) / 512) * 512 + ox);
+      let maxX = Math.min(maxWx, Math.ceil((cameraState.target[0] + span - ox) / 512) * 512 + ox);
+      let minY = Math.max(oy, Math.floor((cameraState.target[1] - span - oy) / 512) * 512 + oy);
+      let maxY = Math.min(maxWy, Math.ceil((cameraState.target[1] + span - oy) / 512) * 512 + oy);
+      overlayCtx.strokeStyle = 'rgba(255, 255, 255, 0.42)';
+      overlayCtx.lineWidth = 1.15;
+      overlayCtx.beginPath();
+      for (let x = minX; x <= maxX; x += 512) {
+        if (Math.round(x - ox) % 2048 === 0) continue;
+        drawProjectedSegment(x, minY, x, maxY, sub, hasHeight, vp);
+      }
+      for (let y = minY; y <= maxY; y += 512) {
+        if (Math.round(y - oy) % 2048 === 0) continue;
+        drawProjectedSegment(minX, y, maxX, y, sub, hasHeight, vp);
+      }
+      overlayCtx.stroke();
     }
-    overlayCtx.stroke();
+
+    // Level 1, 2 & 3: Large 2048-unit (16x16 cell) grid — classic WE yellow major lines
+    {
+      let largeSpan = Math.min(12288, Math.max(4096, cameraState.distance * 1.6));
+      let minX = Math.max(ox, Math.floor((cameraState.target[0] - largeSpan - ox) / 2048) * 2048 + ox);
+      let maxX = Math.min(maxWx, Math.ceil((cameraState.target[0] + largeSpan - ox) / 2048) * 2048 + ox);
+      let minY = Math.max(oy, Math.floor((cameraState.target[1] - largeSpan - oy) / 2048) * 2048 + oy);
+      let maxY = Math.min(maxWy, Math.ceil((cameraState.target[1] + largeSpan - oy) / 2048) * 2048 + oy);
+      overlayCtx.strokeStyle = 'rgba(255, 232, 85, 0.62)';
+      overlayCtx.lineWidth = 1.45;
+      overlayCtx.beginPath();
+      for (let x = minX; x <= maxX; x += 2048) {
+        drawProjectedSegment(x, minY, x, maxY, sub, hasHeight, vp);
+      }
+      for (let y = minY; y <= maxY; y += 2048) {
+        drawProjectedSegment(minX, y, maxX, y, sub, hasHeight, vp);
+      }
+      overlayCtx.stroke();
+    }
+
     overlayCtx.restore();
   }
 
@@ -908,9 +966,6 @@
     return Math.hypot(sx - tip[0], sy - tip[1]) <= 14;
   }
 
-  const weatherParticles = [];
-  let weatherLastTs = 0;
-
   function drawBoundsOverlay(vp, hasHeight) {
     if (!viewer || !viewer.map || !viewer.map.centerOffset || !viewer.map.mapSize) return;
     const vis = viewer.map._w3sVisuals;
@@ -968,159 +1023,42 @@
     }
   }
 
-  function drawPathingOverlay(vp, hasHeight) {
-    if (!viewer || !viewer.map || !viewer.map._w3sPathing || !viewer.map.centerOffset) return;
-    const wpm = viewer.map._w3sPathing;
-    const ox = viewer.map.centerOffset[0];
-    const oy = viewer.map.centerOffset[1];
-    const subSize = 32;
-    const maxRadius = Math.min(1800, Math.max(768, cameraState.distance * 0.65));
-    const minIx = Math.max(0, Math.floor((cameraState.target[0] - maxRadius - ox) / subSize));
-    const maxIx = Math.min(wpm.width - 1, Math.ceil((cameraState.target[0] + maxRadius - ox) / subSize));
-    const minIy = Math.max(0, Math.floor((cameraState.target[1] - maxRadius - oy) / subSize));
-    const maxIy = Math.min(wpm.height - 1, Math.ceil((cameraState.target[1] + maxRadius - oy) / subSize));
-
-    const spanCells = Math.max(1, (maxIx - minIx) * (maxIy - minIy));
-    const stride = spanCells > 2600 ? 3 : spanCells > 1100 ? 2 : 1;
-    const halfDot = Math.max(2.2, Math.min(6, (4200 / Math.max(cameraState.distance, 400)) * stride));
-
-    overlayCtx.save();
-    for (let iy = minIy; iy <= maxIy; iy += stride) {
-      const rowOff = iy * wpm.width;
-      const wy = oy + (iy + 0.5) * subSize;
-      for (let ix = minIx; ix <= maxIx; ix += stride) {
-        const flag = wpm.cells[rowOff + ix];
-        // WC3 war3map.wpm bits: 0x02 no-walk, 0x04 no-fly, 0x08 no-build
-        if ((flag & 0x0e) === 0) continue;
-        const wx = ox + (ix + 0.5) * subSize;
-        const wz = (hasHeight ? viewer.map.heightAt(wx, wy) : 0) + 6;
-        const sp = projectWorld(wx, wy, wz, vp);
-        if (!sp || sp[0] < -16 || sp[1] < -16 || sp[0] > overlayCanvas.width + 16 || sp[1] > overlayCanvas.height + 16) continue;
-
-        if (flag & 0x02) overlayCtx.fillStyle = 'rgba(235, 52, 52, 0.50)';
-        else if (flag & 0x04) overlayCtx.fillStyle = 'rgba(215, 72, 235, 0.45)';
-        else overlayCtx.fillStyle = 'rgba(245, 195, 45, 0.42)';
-
-        overlayCtx.fillRect(sp[0] - halfDot, sp[1] - halfDot, halfDot * 2, halfDot * 2);
-      }
+  function syncMapWeather3D() {
+    if (viewer && viewer.map && typeof viewer.map.syncWeatherEffects === 'function') {
+      viewer.map.syncWeatherEffects(layerState.showWeather, layerState.weatherOverride, regionState.regions);
     }
-    overlayCtx.restore();
   }
 
-  function drawWeatherOverlay(dt) {
-    if (!layerState.showWeather || !viewer || !viewer.map) return;
-    const vis = viewer.map._w3sVisuals;
-    const rawCode = (layerState.weatherOverride || (vis && vis.globalWeather) || '').trim();
-    if (!rawCode) return;
-
-    const code = rawCode.toUpperCase();
-    const w = overlayCanvas.width;
-    const h = overlayCanvas.height;
-    if (w <= 0 || h <= 0) return;
-
-    // Atmospheric rays (Light / Moonlight)
-    if (code.startsWith('LR')) {
-      const isMoon = code === 'LRMA';
-      overlayCtx.save();
-      for (let i = 0; i < 4; i++) {
-        const bx = w * (0.18 + i * 0.22);
-        const grad = overlayCtx.createLinearGradient(bx, 0, bx + 110, h * 0.88);
-        grad.addColorStop(0, isMoon ? 'rgba(170, 210, 255, 0.14)' : 'rgba(255, 244, 190, 0.15)');
-        grad.addColorStop(1, 'rgba(255, 255, 255, 0.0)');
-        overlayCtx.fillStyle = grad;
-        overlayCtx.beginPath();
-        overlayCtx.moveTo(bx - 35, 0);
-        overlayCtx.lineTo(bx + 45, 0);
-        overlayCtx.lineTo(bx + 170, h * 0.88);
-        overlayCtx.lineTo(bx + 55, h * 0.88);
-        overlayCtx.closePath();
-        overlayCtx.fill();
-      }
-      overlayCtx.restore();
-      return;
-    }
-
-    // Colored / Dungeon Fog wash (FD..)
-    if (code.startsWith('FD')) {
-      let rgb = '195, 205, 220';
-      if (code.includes('R')) rgb = '220, 95, 80';
-      else if (code.includes('G')) rgb = '95, 195, 115';
-      else if (code.includes('B')) rgb = '95, 155, 230';
-      const grad = overlayCtx.createRadialGradient(w * 0.5, h * 0.5, h * 0.2, w * 0.5, h * 0.5, Math.max(w, h) * 0.72);
-      grad.addColorStop(0, `rgba(${rgb}, 0.03)`);
-      grad.addColorStop(1, `rgba(${rgb}, ${code.endsWith('H') ? 0.22 : 0.13})`);
-      overlayCtx.save();
-      overlayCtx.fillStyle = grad;
-      overlayCtx.fillRect(0, 0, w, h);
-      overlayCtx.restore();
-      return;
-    }
-
-    const isSnow = code.startsWith('SN');
-    const isWind = code.startsWith('WO') || code.startsWith('WN') || code.startsWith('ME');
-    const isHeavy = code.includes('H') || code === 'SNBS';
-    const targetCount = isSnow ? (isHeavy ? 110 : 65) : isWind ? (isHeavy ? 75 : 45) : (isHeavy ? 140 : 80);
-
-    while (weatherParticles.length < targetCount) {
-      weatherParticles.push({
-        x: Math.random() * (w + 160) - 80,
-        y: Math.random() * h,
-        speed: 0.7 + Math.random() * 0.6,
-        phase: Math.random() * Math.PI * 2,
-        len: 10 + Math.random() * 14
+  function syncMapViewOptions() {
+    if (viewer && viewer.map && typeof viewer.map.setViewOptions === 'function') {
+      viewer.map.setViewOptions({
+        showFog: layerState.showFog,
+        showLighting: layerState.showLighting,
+        showShadows: layerState.showShadows,
+        showWater: layerState.showWater,
+        showSky: layerState.showSky,
+        showPathing: layerState.showPathing,
+        terrainMode: layerState.terrainMode
       });
     }
-    if (weatherParticles.length > targetCount) {
-      weatherParticles.length = targetCount;
-    }
+  }
 
-    overlayCtx.save();
-    if (isSnow) {
-      const vxBase = code === 'SNBS' ? -155 : -35;
-      const vyBase = isHeavy ? 135 : 85;
-      overlayCtx.fillStyle = 'rgba(242, 248, 255, 0.72)';
-      for (const p of weatherParticles) {
-        p.phase += dt * 2.4;
-        p.x += (vxBase + Math.sin(p.phase) * 24) * p.speed * dt;
-        p.y += vyBase * p.speed * dt;
-        if (p.y > h + 8) { p.y = -8; p.x = Math.random() * (w + 120); }
-        if (p.x < -30) p.x = w + 15;
-        overlayCtx.beginPath();
-        overlayCtx.arc(p.x, p.y, isHeavy ? 2.2 : 1.7, 0, Math.PI * 2);
-        overlayCtx.fill();
-      }
-    } else if (isWind) {
-      overlayCtx.strokeStyle = 'rgba(225, 240, 235, 0.34)';
-      overlayCtx.lineWidth = 1.2;
-      overlayCtx.beginPath();
-      for (const p of weatherParticles) {
-        p.x += (isHeavy ? 420 : 270) * p.speed * dt;
-        p.y += Math.sin(p.phase += dt * 3) * 32 * dt;
-        if (p.x > w + 40) { p.x = -40; p.y = Math.random() * h; }
-        overlayCtx.moveTo(p.x, p.y);
-        overlayCtx.lineTo(p.x - p.len * 2.1, p.y - 3);
-      }
-      overlayCtx.stroke();
-    } else {
-      // Rain (Ashenvale RA.., Lordaeron RL.., etc.)
-      const vy = isHeavy ? 780 : 620;
-      const vx = -140;
-      overlayCtx.strokeStyle = isHeavy ? 'rgba(180, 215, 255, 0.42)' : 'rgba(180, 215, 255, 0.28)';
-      overlayCtx.lineWidth = 1.1;
-      overlayCtx.beginPath();
-      for (const p of weatherParticles) {
-        p.x += vx * p.speed * dt;
-        p.y += vy * p.speed * dt;
-        if (p.y > h + 20 || p.x < -40) {
-          p.x = Math.random() * (w + 180);
-          p.y = -20;
-        }
-        overlayCtx.moveTo(p.x, p.y);
-        overlayCtx.lineTo(p.x + vx * 0.025, p.y + vy * 0.025);
-      }
-      overlayCtx.stroke();
+  function applyGameViewSettings(enableLock) {
+    // Authentic Warcraft III 1.27b gameplay camera: distance=1650, AoA=304 deg (34 deg from zenith), rotation=90 deg
+    cameraState.distance = 1650;
+    cameraState.horizontalAngle = 0;
+    cameraState.verticalAngle = (34 * Math.PI) / 180;
+    if (typeof enableLock === 'boolean') {
+      layerState.lockGameView = enableLock;
     }
-    overlayCtx.restore();
+    layerState.showFog = true;
+    layerState.showLighting = true;
+    layerState.showShadows = true;
+    layerState.showSky = true;
+    layerState.showWeather = true;
+    syncMapViewOptions();
+    syncMapWeather3D();
+    updateCamera();
   }
 
   function drawPlacementCellsOverlay(evalRes, vp, hasHeight) {
@@ -1172,27 +1110,20 @@
     if (!overlayCtx || !overlayCanvas) return;
     overlayCtx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
 
-    const ts = typeof nowMs === 'number' ? nowMs : performance.now();
-    const dt = weatherLastTs > 0 ? Math.min(0.05, Math.max(0.004, (ts - weatherLastTs) / 1000)) : 0.016;
-    weatherLastTs = ts;
-
     if (!viewer || !viewer.map || !viewer.map.worldScene || !viewer.map.worldScene.camera) return;
     let vp = viewer.map.worldScene.camera.viewProjectionMatrix;
     let hasHeight = typeof viewer.map.heightAt === 'function';
 
-    // 0. Terrain Grid (G), Pathing (P), Camera Bounds (B) & Regions (war3map.w3r)
-    if (layerState.showGrid) {
+    // 0. Terrain Grid (G: 3 levels + Wireframe T), Camera Bounds (B) & Regions (war3map.w3r)
+    // Note: Pathing (P) is now rendered as a coplanar WebGL 3D overlay (PathingOverlay3D).
+    if (layerState.showGrid || layerState.gridLevel > 0 || layerState.terrainMode === 1) {
       drawTerrainGridOverlay(vp, hasHeight);
-    }
-    if (layerState.showPathing) {
-      drawPathingOverlay(vp, hasHeight);
     }
     if (layerState.showBounds) {
       drawBoundsOverlay(vp, hasHeight);
     }
     drawRegionsOverlay(vp, hasHeight);
     drawCamerasOverlay(vp, hasHeight);
-    drawWeatherOverlay(dt);
 
     // 0b. Placement / Dragging WC3 32x32 Pathing Grid Footprint
     if ((editorState.isDraggingEntity && editorState.dragMoved && editorState.placementEval) ||
@@ -2461,9 +2392,11 @@
     cameraState.lastY = e.clientY;
 
     if (cameraState.isRotating) {
-      cameraState.horizontalAngle -= dx * 0.008;
-      cameraState.verticalAngle -= dy * 0.008;
-      updateCamera();
+      if (!layerState.lockGameView) {
+        cameraState.horizontalAngle -= dx * 0.008;
+        cameraState.verticalAngle -= dy * 0.008;
+        updateCamera();
+      }
     } else if (cameraState.isPanning) {
       if (!viewer || !viewer.map || !viewer.map.worldScene) return;
       let scene = viewer.map.worldScene;
@@ -2493,8 +2426,10 @@
     if (e.altKey && scaleActiveSelectionOrGhost(delta > 0 ? 0.92 : 1.08)) {
       return;
     }
-    cameraState.distance = Math.max(300, Math.min(18000, cameraState.distance * (1 + delta * 0.12)));
-    updateCamera();
+    if (!layerState.lockGameView) {
+      cameraState.distance = Math.max(300, Math.min(18000, cameraState.distance * (1 + delta * 0.12)));
+      updateCamera();
+    }
   });
 
   function centerTargetOnMap() {
@@ -2720,14 +2655,56 @@
         if (typeof data.showDoodads === 'boolean') layerState.showDoodads = data.showDoodads;
         if (typeof data.showRegions === 'boolean') layerState.showRegions = data.showRegions;
         if (typeof data.showCameras === 'boolean') layerState.showCameras = data.showCameras;
-        if (typeof data.showGrid === 'boolean') layerState.showGrid = data.showGrid;
+        if (typeof data.showGrid === 'boolean') {
+          layerState.showGrid = data.showGrid;
+          if (!data.showGrid) layerState.gridLevel = 0;
+          else if (layerState.gridLevel === 0) layerState.gridLevel = 1;
+        }
+        if (typeof data.gridLevel === 'number') {
+          layerState.gridLevel = Math.max(0, Math.min(3, data.gridLevel | 0));
+          layerState.showGrid = layerState.gridLevel > 0;
+        }
         if (typeof data.showPathing === 'boolean') layerState.showPathing = data.showPathing;
         if (typeof data.showBounds === 'boolean') layerState.showBounds = data.showBounds;
         if (typeof data.showWeather === 'boolean') layerState.showWeather = data.showWeather;
         if (typeof data.weatherOverride === 'string') layerState.weatherOverride = data.weatherOverride;
         applyLayerVisibility();
+        syncMapViewOptions();
+        syncMapWeather3D();
+      } else if (data.action === 'set_view_options') {
+        if (typeof data.showFog === 'boolean') layerState.showFog = data.showFog;
+        if (typeof data.showLighting === 'boolean') layerState.showLighting = data.showLighting;
+        if (typeof data.showShadows === 'boolean') layerState.showShadows = data.showShadows;
+        if (typeof data.showWater === 'boolean') layerState.showWater = data.showWater;
+        if (typeof data.showSky === 'boolean') layerState.showSky = data.showSky;
+        if (typeof data.showPathing === 'boolean') layerState.showPathing = data.showPathing;
+        if (typeof data.terrainMode === 'number') layerState.terrainMode = Math.max(0, Math.min(2, data.terrainMode | 0));
+        if (typeof data.gridLevel === 'number') {
+          layerState.gridLevel = Math.max(0, Math.min(3, data.gridLevel | 0));
+          layerState.showGrid = layerState.gridLevel > 0;
+        }
+        if (typeof data.lockGameView === 'boolean') {
+          layerState.lockGameView = data.lockGameView;
+          if (data.lockGameView) {
+            cameraState.distance = 1650;
+            cameraState.horizontalAngle = 0;
+            cameraState.verticalAngle = (34 * Math.PI) / 180;
+            updateCamera();
+          }
+        }
+        syncMapViewOptions();
+      } else if (data.action === 'game_view_settings') {
+        applyGameViewSettings(typeof data.lockGameView === 'boolean' ? data.lockGameView : undefined);
+      } else if (data.action === 'reload_shadow_map' && typeof data.shdBase64 === 'string') {
+        if (viewer && viewer.map && typeof viewer.map.reloadShadowMapBytes === 'function') {
+          const bin = atob(data.shdBase64);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          viewer.map.reloadShadowMapBytes(bytes);
+        }
       } else if (data.action === 'set_regions' && Array.isArray(data.regions)) {
         regionState.regions = data.regions;
+        syncMapWeather3D();
       } else if (data.action === 'set_cameras' && Array.isArray(data.cameras)) {
         cameraPreviewState.cameras = data.cameras;
         if (cameraPreviewState.selectedIndex >= cameraPreviewState.cameras.length) {
@@ -2858,6 +2835,9 @@
               }
             }
           }
+          if (viewer.map._w3sPathingOverlay3D) {
+            viewer.map._w3sPathingOverlay3D.markDirty();
+          }
         }
       }
     });
@@ -2922,7 +2902,9 @@
     if (document.hidden || (hostRenderPaused && pulseRenderFrames <= 0)) return;
     if (pulseRenderFrames > 0) pulseRenderFrames--;
 
+    const prevFrameMs = lastRenderFrameMs;
     lastRenderFrameMs = nowMs;
+    const dtMs = prevFrameMs > 0 ? Math.min(100, Math.max(4, nowMs - prevFrameMs)) : (1000 / 60);
     fpsFrameCount++;
     const fpsDt = nowMs - fpsWindowStart;
     if (fpsDt >= 1000) {
@@ -2931,7 +2913,8 @@
       fpsWindowStart = nowMs;
     }
 
-    viewer.updateAndRender();
+    viewer._w3sLastDtSec = dtMs / 1000;
+    viewer.updateAndRender(dtMs);
     drawViewportOverlays(nowMs);
     scheduleNextFrame(performance.now());
   }

@@ -137,7 +137,15 @@ public partial class EntityPropertiesWindow : Window
             TabGeneral.Visibility = Visibility.Visible;
             TabAbilities.Visibility = Visibility.Visible;
             TabItemDrops.Visibility = Visibility.Visible;
-            TabInventory.Visibility = _archetype.IsHero ? Visibility.Visible : Visibility.Collapsed;
+            bool hasInventory = _archetype.IsHero ||
+                                u.InventoryItems.Count > 0 ||
+                                _archetype.AbilityRawcodes.Any(a =>
+                                    a.Equals("AInv", StringComparison.OrdinalIgnoreCase) ||
+                                    a.Equals("Aion", StringComparison.OrdinalIgnoreCase) ||
+                                    a.Equals("Aihn", StringComparison.OrdinalIgnoreCase) ||
+                                    a.Equals("Aien", StringComparison.OrdinalIgnoreCase) ||
+                                    a.Equals("Aiun", StringComparison.OrdinalIgnoreCase));
+            TabInventory.Visibility = hasInventory ? Visibility.Visible : Visibility.Collapsed;
             MainTabs.SelectedItem = TabGeneral;
 
             foreach (PlayerOwnerOption opt in CmbOwner.Items)
@@ -150,7 +158,10 @@ public partial class EntityPropertiesWindow : Window
             }
 
             PopulateAbilitiesTab();
+            PopulateInventoryTab(u);
             PopulateDropSets(u);
+            PopulateRandomUnit(u);
+            ExpRandomUnit.Visibility = Visibility.Visible;
 
             PnlDoodadStats.Visibility = Visibility.Collapsed;
             PnlUnitOwner.Visibility = Visibility.Visible;
@@ -214,17 +225,17 @@ public partial class EntityPropertiesWindow : Window
                 if (u.TargetAcquisition == -2f || Math.Abs(u.TargetAcquisition - 200f) < 0.01f)
                 {
                     RadAcqCamp.IsChecked = true;
-                    PnlAcqCustom.Visibility = Visibility.Collapsed;
+                    TxtTargetAcqCustom.IsEnabled = false;
                 }
                 else if (u.TargetAcquisition < 0f || Math.Abs(u.TargetAcquisition - 500f) < 0.01f)
                 {
                     RadAcqNormal.IsChecked = true;
-                    PnlAcqCustom.Visibility = Visibility.Collapsed;
+                    TxtTargetAcqCustom.IsEnabled = false;
                 }
                 else
                 {
-                    PnlAcqCustom.Visibility = Visibility.Visible;
                     RadAcqCustom.IsChecked = true;
+                    TxtTargetAcqCustom.IsEnabled = true;
                     TxtTargetAcqCustom.Text = u.TargetAcquisition.ToString("0.##", CultureInfo.InvariantCulture);
                 }
 
@@ -280,10 +291,19 @@ public partial class EntityPropertiesWindow : Window
             PnlTargetAcqRow.Visibility = Visibility.Collapsed;
             PnlDoodadStats.Visibility = Visibility.Visible;
             PnlDoodadLifeRow.Visibility = d.IsDestructible ? Visibility.Visible : Visibility.Collapsed;
+            ExpRandomUnit.Visibility = Visibility.Collapsed;
 
             TxtAngle.Text = d.AngleDegrees.ToString("0.##", CultureInfo.InvariantCulture);
             TxtDoodadLife.Text = d.Life.ToString(CultureInfo.InvariantCulture);
             TxtDoodadVariation.Text = d.Variation.ToString(CultureInfo.InvariantCulture);
+            string stateTag = d.Flags switch
+            {
+                0 => "0",
+                1 => "1",
+                4 or 6 => "6",
+                _ => "2"
+            };
+            SelectComboByTag(CmbDoodadState, stateTag);
             TxtPosX.Text = d.X.ToString("0.##", CultureInfo.InvariantCulture);
             TxtPosY.Text = d.Y.ToString("0.##", CultureInfo.InvariantCulture);
             TxtPosZ.Text = d.Z.ToString("0.##", CultureInfo.InvariantCulture);
@@ -361,6 +381,115 @@ public partial class EntityPropertiesWindow : Window
             _workingSets.Add(set.Select(i => new W3UnitItemDrop { ItemRawcode = i.ItemRawcode, Chance = i.Chance }).ToList());
         }
         RefreshItemSetsList();
+    }
+
+    private TextBox[] GetInventorySlotBoxes() => new[]
+    {
+        TxtInvSlot0, TxtInvSlot1, TxtInvSlot2, TxtInvSlot3, TxtInvSlot4, TxtInvSlot5
+    };
+
+    private TextBlock[] GetInventorySlotLabels() => new[]
+    {
+        TxtInvName0, TxtInvName1, TxtInvName2, TxtInvName3, TxtInvName4, TxtInvName5
+    };
+
+    private void PopulateInventoryTab(W3PlacedUnit u)
+    {
+        var boxes = GetInventorySlotBoxes();
+        for (int s = 0; s < 6; s++)
+        {
+            var entry = u.InventoryItems.FirstOrDefault(i => i.Slot == s);
+            boxes[s].Text = entry?.ItemRawcode ?? string.Empty;
+            UpdateInventorySlotName(s, boxes[s].Text);
+        }
+    }
+
+    private void UpdateInventorySlotName(int slot, string rawcode)
+    {
+        var labels = GetInventorySlotLabels();
+        if (slot < 0 || slot >= labels.Length) return;
+
+        var code = (rawcode ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(code))
+        {
+            labels[slot].Text = "(Vacía)";
+            return;
+        }
+        if (code.Length != 4)
+        {
+            labels[slot].Text = "(Rawcode incompleto — 4 caracteres)";
+            return;
+        }
+        var custom = _project.Objects.FirstOrDefault(o => string.Equals(o.Rawcode, code, StringComparison.OrdinalIgnoreCase));
+        var baseObj = _baseData?.GetBaseObject(code);
+        var name = !string.IsNullOrWhiteSpace(custom?.Name) ? custom.Name : baseObj?.Name;
+        labels[slot].Text = string.IsNullOrWhiteSpace(name) ? $"[{code}] (Ítem personalizado)" : $"[{code}] {name}";
+    }
+
+    private void TxtInvSlot_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (sender is TextBox tb && int.TryParse(tb.Tag?.ToString(), out int slot))
+            UpdateInventorySlotName(slot, tb.Text);
+    }
+
+    private void BtnClearInvSlot_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button btn && int.TryParse(btn.Tag?.ToString(), out int slot))
+        {
+            var boxes = GetInventorySlotBoxes();
+            if (slot >= 0 && slot < boxes.Length)
+                boxes[slot].Text = string.Empty;
+        }
+    }
+
+    private void BtnClearAllInvSlots_Click(object sender, RoutedEventArgs e)
+    {
+        foreach (var tb in GetInventorySlotBoxes())
+            tb.Text = string.Empty;
+    }
+
+    private void PopulateRandomUnit(W3PlacedUnit u)
+    {
+        SelectComboByTag(CmbRandomUnitMode, u.RandomDataMode.ToString(CultureInfo.InvariantCulture));
+        TxtRandomAnyLevel.Text = u.RandomAnyLevel.ToString(CultureInfo.InvariantCulture);
+        TxtRandomAnyClass.Text = u.RandomAnyItemClass.ToString(CultureInfo.InvariantCulture);
+        TxtRandomGlobalTableId.Text = u.RandomGlobalTableId.ToString(CultureInfo.InvariantCulture);
+        TxtRandomGlobalCol.Text = u.RandomGlobalTableColumn.ToString(CultureInfo.InvariantCulture);
+        TxtRandomCustomEntries.Text = string.Join(", ", u.RandomCustomUnits.Select(r => $"{r.UnitRawcode}:{r.Chance}"));
+        UpdateRandomUnitPanelsVisibility(u.RandomDataMode);
+        if (u.RandomDataMode >= 0)
+            ExpRandomUnit.IsExpanded = true;
+    }
+
+    private void CmbRandomUnitMode_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (CmbRandomUnitMode?.SelectedItem is ComboBoxItem item &&
+            int.TryParse(item.Tag?.ToString(), out int mode))
+        {
+            UpdateRandomUnitPanelsVisibility(mode);
+        }
+    }
+
+    private void UpdateRandomUnitPanelsVisibility(int mode)
+    {
+        if (PnlRandomAny == null || PnlRandomGlobal == null || PnlRandomCustom == null) return;
+        PnlRandomAny.Visibility = mode == 0 ? Visibility.Visible : Visibility.Collapsed;
+        PnlRandomGlobal.Visibility = mode == 1 ? Visibility.Visible : Visibility.Collapsed;
+        PnlRandomCustom.Visibility = mode == 2 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private static void SelectComboByTag(ComboBox combo, string tag)
+    {
+        foreach (var item in combo.Items)
+        {
+            if (item is ComboBoxItem cbi && string.Equals(cbi.Tag?.ToString(), tag, StringComparison.Ordinal))
+            {
+                combo.SelectedItem = cbi;
+                return;
+            }
+        }
+        if (combo.Items.Count > 0)
+            combo.SelectedIndex = 0;
     }
 
     private void UpdateHeroAttrsEnabledState(bool useDefault)
@@ -603,6 +732,59 @@ public partial class EntityPropertiesWindow : Window
                     u.ItemDropSets.Add(s);
             }
 
+            // Apply 6-slot Hero/Unit Inventory
+            u.InventoryItems.Clear();
+            var invBoxes = GetInventorySlotBoxes();
+            for (int slot = 0; slot < invBoxes.Length; slot++)
+            {
+                var rawCode = invBoxes[slot].Text.Trim();
+                if (rawCode.Length == 4)
+                {
+                    u.InventoryItems.Add(new W3InventorySlotItem
+                    {
+                        Slot = slot,
+                        ItemRawcode = rawCode
+                    });
+                }
+            }
+
+            // Apply Random Unit/Building Data
+            if (CmbRandomUnitMode.SelectedItem is ComboBoxItem randItem &&
+                int.TryParse(randItem.Tag?.ToString(), out int randMode))
+            {
+                u.RandomDataMode = randMode;
+                if (randMode == 0)
+                {
+                    if (int.TryParse(TxtRandomAnyLevel.Text.Trim(), NumberStyles.Integer, inv, out int lvlAny))
+                        u.RandomAnyLevel = lvlAny;
+                    if (byte.TryParse(TxtRandomAnyClass.Text.Trim(), NumberStyles.Integer, inv, out byte clsAny))
+                        u.RandomAnyItemClass = clsAny;
+                }
+                else if (randMode == 1)
+                {
+                    if (int.TryParse(TxtRandomGlobalTableId.Text.Trim(), NumberStyles.Integer, inv, out int tid))
+                        u.RandomGlobalTableId = Math.Max(0, tid);
+                    if (int.TryParse(TxtRandomGlobalCol.Text.Trim(), NumberStyles.Integer, inv, out int col))
+                        u.RandomGlobalTableColumn = Math.Max(0, col);
+                }
+                else if (randMode == 2)
+                {
+                    u.RandomCustomUnits.Clear();
+                    var tokens = TxtRandomCustomEntries.Text.Split(new[] { ',', ';', '\n' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                    foreach (var tok in tokens)
+                    {
+                        var parts = tok.Split(':', StringSplitOptions.TrimEntries);
+                        if (parts.Length >= 1 && parts[0].Length == 4)
+                        {
+                            int chance = parts.Length >= 2 && int.TryParse(parts[1], NumberStyles.Integer, inv, out int ch)
+                                ? Math.Clamp(ch, 0, 100)
+                                : 100;
+                            u.RandomCustomUnits.Add(new W3RandomUnitEntry { UnitRawcode = parts[0], Chance = chance });
+                        }
+                    }
+                }
+            }
+
             ChangesApplied = true;
         }
         else if (_entity is W3PlacedDoodad d)
@@ -622,6 +804,11 @@ public partial class EntityPropertiesWindow : Window
             }
             if (int.TryParse(TxtDoodadVariation.Text.Trim(), NumberStyles.Integer, inv, out var varIdx)) d.Variation = Math.Max(0, varIdx);
             if (d.IsDestructible && byte.TryParse(TxtDoodadLife.Text.Trim(), NumberStyles.Integer, inv, out var life)) d.Life = Math.Clamp(life, (byte)0, (byte)100);
+            if (CmbDoodadState.SelectedItem is ComboBoxItem stateItem &&
+                byte.TryParse(stateItem.Tag?.ToString(), out byte stateByte))
+            {
+                d.Flags = stateByte;
+            }
             ChangesApplied = true;
         }
 

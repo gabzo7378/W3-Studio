@@ -199,9 +199,9 @@
                                              Checked="RadAcq_Checked"/>
                                 <RadioButton x:Name="RadAcqCamp" GroupName="TargetAcq" Content="Campamento: (200)" Margin="0,0,0,5"
                                              Checked="RadAcq_Checked"/>
-                                <StackPanel x:Name="PnlAcqCustom" Orientation="Horizontal" Visibility="Collapsed">
+                                <StackPanel x:Name="PnlAcqCustom" Orientation="Horizontal">
                                     <RadioButton x:Name="RadAcqCustom" GroupName="TargetAcq" Content="Personalizado:" Checked="RadAcq_Checked"/>
-                                    <TextBox x:Name="TxtTargetAcqCustom" Width="75" Margin="8,0,0,0"/>
+                                    <TextBox x:Name="TxtTargetAcqCustom" Width="75" Margin="8,0,0,0" IsEnabled="False"/>
                                 </StackPanel>
                             </StackPanel>
                         </Grid>
@@ -226,7 +226,70 @@
                                 <TextBlock Text="Variación:" VerticalAlignment="Center" Foreground="#CBD5E1"/>
                                 <TextBox x:Name="TxtDoodadVariation" Grid.Column="1"/>
                             </Grid>
+                            <Grid Margin="0,0,0,8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="140"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Visibilidad / Estado:" VerticalAlignment="Center" Foreground="#CBD5E1"/>
+                                <ComboBox x:Name="CmbDoodadState" Grid.Column="1">
+                                    <ComboBoxItem Tag="0" Content="0 — Invisible / No sólido"/>
+                                    <ComboBoxItem Tag="1" Content="1 — Visible / No sólido"/>
+                                    <ComboBoxItem Tag="2" Content="2 — Normal (Visible + Sólido)"/>
+                                    <ComboBoxItem Tag="6" Content="6 — Normal + Altura Z fija (WithZ)"/>
+                                </ComboBox>
+                            </Grid>
                         </StackPanel>
+
+                        <!-- Unidad / Edificio Aleatorio (war3mapUnits.doo RandomData) -->
+                        <Expander x:Name="ExpRandomUnit" Header="Unidad / Edificio Aleatorio (war3mapUnits.doo)"
+                                  IsExpanded="False" Foreground="#9AA4B2" Margin="0,2,0,6" Visibility="Collapsed">
+                            <StackPanel Margin="0,8,0,0">
+                                <Grid Margin="0,0,0,6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="140"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Modo Aleatorio:" VerticalAlignment="Center" Foreground="#CBD5E1"/>
+                                    <ComboBox x:Name="CmbRandomUnitMode" Grid.Column="1" SelectionChanged="CmbRandomUnitMode_SelectionChanged">
+                                        <ComboBoxItem Tag="-1" Content="Ninguno (Unidad fija)"/>
+                                        <ComboBoxItem Tag="0" Content="0 — Cualquier Creep / Ítem por Nivel"/>
+                                        <ComboBoxItem Tag="1" Content="1 — Desde Tabla Global (war3map.w3i)"/>
+                                        <ComboBoxItem Tag="2" Content="2 — Lista Personalizada (Rawcode:Prob%)"/>
+                                    </ComboBox>
+                                </Grid>
+                                <Grid x:Name="PnlRandomAny" Visibility="Collapsed" Margin="0,0,0,6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="140"/>
+                                        <ColumnDefinition Width="75"/>
+                                        <ColumnDefinition Width="10"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="65"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Nivel (-1 = cualquiera):" VerticalAlignment="Center" Foreground="#CBD5E1"/>
+                                    <TextBox x:Name="TxtRandomAnyLevel" Grid.Column="1" Text="1"/>
+                                    <TextBlock Grid.Column="3" Text="Clase Ítem:" VerticalAlignment="Center" Margin="0,0,6,0" Foreground="#CBD5E1"/>
+                                    <TextBox x:Name="TxtRandomAnyClass" Grid.Column="4" Text="0"/>
+                                </Grid>
+                                <Grid x:Name="PnlRandomGlobal" Visibility="Collapsed" Margin="0,0,0,6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="140"/>
+                                        <ColumnDefinition Width="75"/>
+                                        <ColumnDefinition Width="10"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="65"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="ID Tabla Global:" VerticalAlignment="Center" Foreground="#CBD5E1"/>
+                                    <TextBox x:Name="TxtRandomGlobalTableId" Grid.Column="1" Text="0"/>
+                                    <TextBlock Grid.Column="3" Text="Columna:" VerticalAlignment="Center" Margin="0,0,6,0" Foreground="#CBD5E1"/>
+                                    <TextBox x:Name="TxtRandomGlobalCol" Grid.Column="4" Text="0"/>
+                                </Grid>
+                                <StackPanel x:Name="PnlRandomCustom" Visibility="Collapsed">
+                                    <TextBlock Text="Entradas (formato rawcode:prob, separadas por coma, ej: hfoo:50, hrif:50):" FontSize="11" Foreground="#9AA4B2" Margin="0,0,0,3"/>
+                                    <TextBox x:Name="TxtRandomCustomEntries" ToolTip="Ejemplo: ngna:60, ngns:40"/>
+                                </StackPanel>
+                            </StackPanel>
+                        </Expander>
 
                         <!-- Posición, Altura Z y Escala X/Y/Z sin límites -->
                         <Expander x:Name="ExpAdvancedPos" Header="Posición en Mapa, Altura Z Libre y Escala 3D (No-Limits)"
@@ -307,20 +370,89 @@
                 </Grid>
             </TabItem>
 
-            <!-- INVENTARIO (Solo Héroes) -->
+            <!-- INVENTARIO (Héroes y Unidades con Inventario: 6 slots reales de war3mapUnits.doo) -->
             <TabItem x:Name="TabInventory" Header="Inventario" Visibility="Collapsed">
-                <Grid Margin="12">
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto"/>
-                        <RowDefinition Height="*"/>
-                    </Grid.RowDefinitions>
-                    <TextBlock Grid.Row="0" Text="Ranuras iniciales de inventario del Héroe (6 ranuras WC3):" Foreground="#CBD5E1" Margin="0,0,0,8"/>
-                    <Border Grid.Row="1" Background="#161920" BorderBrush="#2D333F" BorderThickness="1" Padding="10">
-                        <TextBlock x:Name="TxtInventorySummary"
-                                   Text="El inventario inicial en tiempo de ejecución puede configurarse mediante triggers ('Hero - Create Item For Hero') o ver objetos dropeados en la pestaña Objetos Soltados."
-                                   TextWrapping="Wrap" Foreground="#9AA4B2" VerticalAlignment="Top"/>
-                    </Border>
-                </Grid>
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="12">
+                    <StackPanel>
+                        <TextBlock Text="Ranuras iniciales de inventario (war3mapUnits.doo → UnitAddItemToSlotById):" Foreground="#CBD5E1" Margin="0,0,0,4"/>
+                        <TextBlock Text="Introduce el rawcode de 4 caracteres de cualquier ítem (ej. phea, pman, rat6, rde2, stwp). Déjalo vacío para ranura libre."
+                                   FontSize="11" Foreground="#9AA4B2" TextWrapping="Wrap" Margin="0,0,0,10"/>
+
+                        <Grid Margin="0,0,0,6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="115"/>
+                                <ColumnDefinition Width="75"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="Ranura 1 (Num 7):" VerticalAlignment="Center" Foreground="#CBD5E1"/>
+                            <TextBox x:Name="TxtInvSlot0" Grid.Column="1" MaxLength="4" Tag="0" TextChanged="TxtInvSlot_TextChanged"/>
+                            <TextBlock x:Name="TxtInvName0" Grid.Column="2" Margin="8,0" VerticalAlignment="Center" Foreground="#9AA4B2" Text="(Vacía)"/>
+                            <Button Grid.Column="3" Content="×" Padding="8,2" Tag="0" Click="BtnClearInvSlot_Click" ToolTip="Limpiar ranura 1"/>
+                        </Grid>
+                        <Grid Margin="0,0,0,6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="115"/>
+                                <ColumnDefinition Width="75"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="Ranura 2 (Num 8):" VerticalAlignment="Center" Foreground="#CBD5E1"/>
+                            <TextBox x:Name="TxtInvSlot1" Grid.Column="1" MaxLength="4" Tag="1" TextChanged="TxtInvSlot_TextChanged"/>
+                            <TextBlock x:Name="TxtInvName1" Grid.Column="2" Margin="8,0" VerticalAlignment="Center" Foreground="#9AA4B2" Text="(Vacía)"/>
+                            <Button Grid.Column="3" Content="×" Padding="8,2" Tag="1" Click="BtnClearInvSlot_Click" ToolTip="Limpiar ranura 2"/>
+                        </Grid>
+                        <Grid Margin="0,0,0,6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="115"/>
+                                <ColumnDefinition Width="75"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="Ranura 3 (Num 4):" VerticalAlignment="Center" Foreground="#CBD5E1"/>
+                            <TextBox x:Name="TxtInvSlot2" Grid.Column="1" MaxLength="4" Tag="2" TextChanged="TxtInvSlot_TextChanged"/>
+                            <TextBlock x:Name="TxtInvName2" Grid.Column="2" Margin="8,0" VerticalAlignment="Center" Foreground="#9AA4B2" Text="(Vacía)"/>
+                            <Button Grid.Column="3" Content="×" Padding="8,2" Tag="2" Click="BtnClearInvSlot_Click" ToolTip="Limpiar ranura 3"/>
+                        </Grid>
+                        <Grid Margin="0,0,0,6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="115"/>
+                                <ColumnDefinition Width="75"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="Ranura 4 (Num 5):" VerticalAlignment="Center" Foreground="#CBD5E1"/>
+                            <TextBox x:Name="TxtInvSlot3" Grid.Column="1" MaxLength="4" Tag="3" TextChanged="TxtInvSlot_TextChanged"/>
+                            <TextBlock x:Name="TxtInvName3" Grid.Column="2" Margin="8,0" VerticalAlignment="Center" Foreground="#9AA4B2" Text="(Vacía)"/>
+                            <Button Grid.Column="3" Content="×" Padding="8,2" Tag="3" Click="BtnClearInvSlot_Click" ToolTip="Limpiar ranura 4"/>
+                        </Grid>
+                        <Grid Margin="0,0,0,6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="115"/>
+                                <ColumnDefinition Width="75"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="Ranura 5 (Num 1):" VerticalAlignment="Center" Foreground="#CBD5E1"/>
+                            <TextBox x:Name="TxtInvSlot4" Grid.Column="1" MaxLength="4" Tag="4" TextChanged="TxtInvSlot_TextChanged"/>
+                            <TextBlock x:Name="TxtInvName4" Grid.Column="2" Margin="8,0" VerticalAlignment="Center" Foreground="#9AA4B2" Text="(Vacía)"/>
+                            <Button Grid.Column="3" Content="×" Padding="8,2" Tag="4" Click="BtnClearInvSlot_Click" ToolTip="Limpiar ranura 5"/>
+                        </Grid>
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="115"/>
+                                <ColumnDefinition Width="75"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="Ranura 6 (Num 2):" VerticalAlignment="Center" Foreground="#CBD5E1"/>
+                            <TextBox x:Name="TxtInvSlot5" Grid.Column="1" MaxLength="4" Tag="5" TextChanged="TxtInvSlot_TextChanged"/>
+                            <TextBlock x:Name="TxtInvName5" Grid.Column="2" Margin="8,0" VerticalAlignment="Center" Foreground="#9AA4B2" Text="(Vacía)"/>
+                            <Button Grid.Column="3" Content="×" Padding="8,2" Tag="5" Click="BtnClearInvSlot_Click" ToolTip="Limpiar ranura 6"/>
+                        </Grid>
+                        <Button Content="Limpiar todas las ranuras" HorizontalAlignment="Left" Click="BtnClearAllInvSlots_Click"/>
+                    </StackPanel>
+                </ScrollViewer>
             </TabItem>
 
             <!-- OBJETOS SOLTADOS -->

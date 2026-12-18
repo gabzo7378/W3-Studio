@@ -3,9 +3,9 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Escenario — Propiedades del Mapa, Jugadores y Fuerzas"
+        Title="Escenario — Propiedades del Mapa, Jugadores, Fuerzas, Tamaño, Techtree y Tablas"
         Icon="pack://application:,,,/Assets/W3Studio.ico"
-        Width="980" Height="680" MinWidth="860" MinHeight="600"
+        Width="1080" Height="700" MinWidth="920" MinHeight="620"
         WindowStartupLocation="CenterOwner"
         Background="{DynamicResource Win10WindowBg}"
         Foreground="{DynamicResource Win10Text}">
@@ -288,6 +288,332 @@
                             <TextBlock Text="Jugadores pertenecientes a esta Fuerza:" FontWeight="SemiBold" Margin="0,0,0,6"/>
                             <WrapPanel x:Name="WpForcePlayers"/>
                         </StackPanel>
+                    </Border>
+                </Grid>
+            </TabItem>
+
+            <!-- TAB 4: TAMAÑO DE MAPA Y LÍMITES DE CÁMARA -->
+            <TabItem x:Name="TabMapSize">
+                <TabItem.Header>
+                    <StackPanel Orientation="Horizontal">
+                        <Image Source="pack://application:,,,/Assets/Icons/scenario.png" Width="14" Height="14" Margin="0,0,5,0"/>
+                        <TextBlock Text="Tamaño y Cámara"
+                                   Foreground="{Binding (TextElement.Foreground), RelativeSource={RelativeSource AncestorType=ContentPresenter}}"
+                                   FontWeight="{Binding (TextElement.FontWeight), RelativeSource={RelativeSource AncestorType=ContentPresenter}}"
+                                   VerticalAlignment="Center"/>
+                    </StackPanel>
+                </TabItem.Header>
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="10">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="12"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <!-- Izquierda: Redimensionamiento ±32 celdas -->
+                        <Border Grid.Column="0" Background="{DynamicResource Win10WindowBg}" BorderBrush="{DynamicResource Win10Border}" BorderThickness="1" Padding="12">
+                            <StackPanel>
+                                <TextBlock Text="TAMAÑO DEL TERRENO (war3map.w3e / .wpm / .shd)" FontWeight="Bold" Foreground="{DynamicResource ThemeAccentText}" Margin="0,0,0,6"/>
+                                <TextBlock x:Name="TxtCurrentMapSizeInfo" Text="Tamaño actual: 64 × 64 celdas" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                                <TextBlock x:Name="TxtNewMapSizePreview" Text="Nuevo tamaño al aplicar: 64 × 64 celdas (múltiplos de 32)" Foreground="{DynamicResource ThemeAccentText}" Margin="0,0,0,10"/>
+                                <CheckBox x:Name="ChkModifyMapBounds" Content="Modificar tamaño de terreno al aplicar (±32 celdas por borde)" Margin="0,0,0,10" Checked="ChkModifyMapBounds_Changed" Unchecked="ChkModifyMapBounds_Changed"/>
+                                <Grid x:Name="GrdResizeControls" IsEnabled="False">
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                    </Grid.RowDefinitions>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <!-- Norte (+Y) -->
+                                    <StackPanel Grid.Row="0" Grid.Column="1" HorizontalAlignment="Center" Margin="0,0,0,10">
+                                        <TextBlock Text="Norte (+Y)" HorizontalAlignment="Center" FontWeight="SemiBold" Margin="0,0,0,3"/>
+                                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                                            <Button Content="-32" Style="{StaticResource Win10ClassicButton}" Padding="8,3" Tag="top:-32" Click="BtnResizeDelta_Click"/>
+                                            <TextBlock x:Name="TxtDeltaTop" Text="0" Width="42" TextAlignment="Center" VerticalAlignment="Center" FontWeight="Bold"/>
+                                            <Button Content="+32" Style="{StaticResource Win10ClassicButton}" Padding="8,3" Tag="top:32" Click="BtnResizeDelta_Click"/>
+                                        </StackPanel>
+                                    </StackPanel>
+                                    <!-- Oeste (-X) -->
+                                    <StackPanel Grid.Row="1" Grid.Column="0" HorizontalAlignment="Center" Margin="0,0,0,10">
+                                        <TextBlock Text="Oeste (-X)" HorizontalAlignment="Center" FontWeight="SemiBold" Margin="0,0,0,3"/>
+                                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                                            <Button Content="-32" Style="{StaticResource Win10ClassicButton}" Padding="8,3" Tag="left:-32" Click="BtnResizeDelta_Click"/>
+                                            <TextBlock x:Name="TxtDeltaLeft" Text="0" Width="42" TextAlignment="Center" VerticalAlignment="Center" FontWeight="Bold"/>
+                                            <Button Content="+32" Style="{StaticResource Win10ClassicButton}" Padding="8,3" Tag="left:32" Click="BtnResizeDelta_Click"/>
+                                        </StackPanel>
+                                    </StackPanel>
+                                    <!-- Centro -->
+                                    <Border Grid.Row="1" Grid.Column="1" BorderBrush="{DynamicResource Win10Border}" BorderThickness="1" Padding="8" Margin="6,0,6,10" Background="{DynamicResource Win10PanelBg}">
+                                        <TextBlock x:Name="TxtResizeCenterBadge" Text="64 × 64" HorizontalAlignment="Center" VerticalAlignment="Center" FontWeight="Bold" FontSize="14"/>
+                                    </Border>
+                                    <!-- Este (+X) -->
+                                    <StackPanel Grid.Row="1" Grid.Column="2" HorizontalAlignment="Center" Margin="0,0,0,10">
+                                        <TextBlock Text="Este (+X)" HorizontalAlignment="Center" FontWeight="SemiBold" Margin="0,0,0,3"/>
+                                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                                            <Button Content="-32" Style="{StaticResource Win10ClassicButton}" Padding="8,3" Tag="right:-32" Click="BtnResizeDelta_Click"/>
+                                            <TextBlock x:Name="TxtDeltaRight" Text="0" Width="42" TextAlignment="Center" VerticalAlignment="Center" FontWeight="Bold"/>
+                                            <Button Content="+32" Style="{StaticResource Win10ClassicButton}" Padding="8,3" Tag="right:32" Click="BtnResizeDelta_Click"/>
+                                        </StackPanel>
+                                    </StackPanel>
+                                    <!-- Sur (-Y) -->
+                                    <StackPanel Grid.Row="2" Grid.Column="1" HorizontalAlignment="Center">
+                                        <TextBlock Text="Sur (-Y)" HorizontalAlignment="Center" FontWeight="SemiBold" Margin="0,0,0,3"/>
+                                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                                            <Button Content="-32" Style="{StaticResource Win10ClassicButton}" Padding="8,3" Tag="bottom:-32" Click="BtnResizeDelta_Click"/>
+                                            <TextBlock x:Name="TxtDeltaBottom" Text="0" Width="42" TextAlignment="Center" VerticalAlignment="Center" FontWeight="Bold"/>
+                                            <Button Content="+32" Style="{StaticResource Win10ClassicButton}" Padding="8,3" Tag="bottom:32" Click="BtnResizeDelta_Click"/>
+                                        </StackPanel>
+                                    </StackPanel>
+                                </Grid>
+                                <Button Content="Restablecer deltas (0)" Style="{StaticResource Win10ClassicButton}" Padding="10,4" Margin="0,12,0,0" HorizontalAlignment="Left" Click="BtnResetResizeDeltas_Click"/>
+                                <TextBlock Text="Las unidades, doodads, regiones, cámaras y posiciones iniciales se desplazan automáticamente para permanecer sobre sus mismas celdas de terreno."
+                                           Foreground="{DynamicResource ThemeTextMuted}" FontSize="11" TextWrapping="Wrap" Margin="0,10,0,0"/>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Derecha: Camera Bounds Complements -->
+                        <Border Grid.Column="2" Background="{DynamicResource Win10WindowBg}" BorderBrush="{DynamicResource Win10Border}" BorderThickness="1" Padding="12">
+                            <StackPanel>
+                                <TextBlock Text="LÍMITES DE CÁMARA Y ÁREA JUGABLE (war3map.w3i)" FontWeight="Bold" Foreground="{DynamicResource ThemeAccentText}" Margin="0,0,0,8"/>
+                                <TextBlock Text="Complementos de borde en celdas (margen no jugable alrededor del mapa):" Foreground="{DynamicResource ThemeTextMuted}" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,10"/>
+                                <Grid Margin="0,0,0,8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="140"/>
+                                        <ColumnDefinition Width="90"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Margen Izquierdo (Left):" VerticalAlignment="Center"/>
+                                    <TextBox x:Name="TxtCompLeft" Grid.Column="1" Style="{StaticResource Win10TextBox}" Padding="5,3" TextChanged="TxtCameraComp_TextChanged"/>
+                                </Grid>
+                                <Grid Margin="0,0,0,8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="140"/>
+                                        <ColumnDefinition Width="90"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Margen Derecho (Right):" VerticalAlignment="Center"/>
+                                    <TextBox x:Name="TxtCompRight" Grid.Column="1" Style="{StaticResource Win10TextBox}" Padding="5,3" TextChanged="TxtCameraComp_TextChanged"/>
+                                </Grid>
+                                <Grid Margin="0,0,0,8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="140"/>
+                                        <ColumnDefinition Width="90"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Margen Inferior (Bottom):" VerticalAlignment="Center"/>
+                                    <TextBox x:Name="TxtCompBottom" Grid.Column="1" Style="{StaticResource Win10TextBox}" Padding="5,3" TextChanged="TxtCameraComp_TextChanged"/>
+                                </Grid>
+                                <Grid Margin="0,0,0,12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="140"/>
+                                        <ColumnDefinition Width="90"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Margen Superior (Top):" VerticalAlignment="Center"/>
+                                    <TextBox x:Name="TxtCompTop" Grid.Column="1" Style="{StaticResource Win10TextBox}" Padding="5,3" TextChanged="TxtCameraComp_TextChanged"/>
+                                </Grid>
+                                <Border Background="{DynamicResource Win10PanelBg}" BorderBrush="{DynamicResource Win10Border}" BorderThickness="1" Padding="10">
+                                    <StackPanel>
+                                        <TextBlock x:Name="TxtPlayableAreaSummary" Text="Área Jugable: 52 × 56 celdas" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                                        <TextBlock x:Name="TxtCameraBoundsCoords" Text="CameraBounds: (-3328, -3584) .. (3328, 3072)" FontSize="11.5" Foreground="{DynamicResource ThemeTextMuted}" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+                </ScrollViewer>
+            </TabItem>
+
+            <!-- TAB 5: TECHTREE Y HABILIDADES -->
+            <TabItem x:Name="TabTechtree">
+                <TabItem.Header>
+                    <StackPanel Orientation="Horizontal">
+                        <Image Source="pack://application:,,,/Assets/Icons/constants.png" Width="14" Height="14" Margin="0,0,5,0"/>
+                        <TextBlock Text="Techtree / Habilidades"
+                                   Foreground="{Binding (TextElement.Foreground), RelativeSource={RelativeSource AncestorType=ContentPresenter}}"
+                                   FontWeight="{Binding (TextElement.FontWeight), RelativeSource={RelativeSource AncestorType=ContentPresenter}}"
+                                   VerticalAlignment="Center"/>
+                    </StackPanel>
+                </TabItem.Header>
+                <Grid Margin="10">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <TextBlock Grid.Row="0" Text="Restricciones de unidades, edificios, ítems y habilidades deshabilitados por jugador (MapInfo.TechData en war3map.w3i → InitTechTree)." Foreground="{DynamicResource ThemeTextMuted}" Margin="0,0,0,8"/>
+                    <Grid Grid.Row="1">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="340"/>
+                            <ColumnDefinition Width="12"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Border Grid.Column="0" Background="{DynamicResource Win10WindowBg}" BorderBrush="{DynamicResource Win10Border}" BorderThickness="1" Padding="8">
+                            <DockPanel>
+                                <TextBlock DockPanel.Dock="Top" Text="ENTRADAS TECHDATA (DESHABILITADAS)" FontWeight="Bold" Foreground="{DynamicResource ThemeAccentText}" Margin="0,0,0,6"/>
+                                <StackPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
+                                    <Grid Margin="0,0,0,6">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="Rawcode (4 chars):" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                        <TextBox x:Name="TxtNewTechRawcode" Grid.Column="1" Style="{StaticResource Win10TextBox}" MaxLength="4" Text="hfoo" Padding="5,3"/>
+                                    </Grid>
+                                    <StackPanel Orientation="Horizontal">
+                                        <Button Content="+ Agregar" Style="{StaticResource Win10ClassicButton}" Padding="10,4" Margin="0,0,6,0" Click="BtnAddTechEntry_Click"/>
+                                        <Button Content="- Quitar" Style="{StaticResource Win10ClassicButton}" Padding="10,4" Click="BtnRemoveTechEntry_Click"/>
+                                    </StackPanel>
+                                </StackPanel>
+                                <ListBox x:Name="LstTechData" DisplayMemberPath="Display" SelectionChanged="LstTechData_SelectionChanged" BorderBrush="{DynamicResource Win10Border}"/>
+                            </DockPanel>
+                        </Border>
+                        <Border Grid.Column="2" Background="{DynamicResource Win10WindowBg}" BorderBrush="{DynamicResource Win10Border}" BorderThickness="1" Padding="12">
+                            <StackPanel x:Name="PnlTechEditor" IsEnabled="False">
+                                <TextBlock Text="JUGADORES AFECTADOS (NO DISPONIBLE PARA LOS MARCADOS)" FontWeight="Bold" Foreground="{DynamicResource ThemeAccentText}" Margin="0,0,0,6"/>
+                                <TextBlock x:Name="TxtSelectedTechInfo" Text="Rawcode: -" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                                <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                                    <Button Content="Marcar Todos (1-12)" Style="{StaticResource Win10ClassicButton}" Padding="8,3" Margin="0,0,6,0" Click="BtnTechCheckAll_Click"/>
+                                    <Button Content="Desmarcar Todos" Style="{StaticResource Win10ClassicButton}" Padding="8,3" Click="BtnTechUncheckAll_Click"/>
+                                </StackPanel>
+                                <WrapPanel x:Name="WpTechPlayers"/>
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+                </Grid>
+            </TabItem>
+
+            <!-- TAB 6: PROPIEDADES DE MEJORAS (UPGRADES) -->
+            <TabItem x:Name="TabUpgrades">
+                <TabItem.Header>
+                    <StackPanel Orientation="Horizontal">
+                        <Image Source="pack://application:,,,/Assets/Icons/constants.png" Width="14" Height="14" Margin="0,0,5,0"/>
+                        <TextBlock Text="Mejoras (Upgrades)"
+                                   Foreground="{Binding (TextElement.Foreground), RelativeSource={RelativeSource AncestorType=ContentPresenter}}"
+                                   FontWeight="{Binding (TextElement.FontWeight), RelativeSource={RelativeSource AncestorType=ContentPresenter}}"
+                                   VerticalAlignment="Center"/>
+                    </StackPanel>
+                </TabItem.Header>
+                <Grid Margin="10">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+                    <TextBlock Grid.Row="0" Text="Disponibilidad y nivel inicial de mejoras por jugador (MapInfo.UpgradeData en war3map.w3i)." Foreground="{DynamicResource ThemeTextMuted}" Margin="0,0,0,8"/>
+                    <Grid Grid.Row="1">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="340"/>
+                            <ColumnDefinition Width="12"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Border Grid.Column="0" Background="{DynamicResource Win10WindowBg}" BorderBrush="{DynamicResource Win10Border}" BorderThickness="1" Padding="8">
+                            <DockPanel>
+                                <TextBlock DockPanel.Dock="Top" Text="MEJORAS PERSONALIZADAS" FontWeight="Bold" Foreground="{DynamicResource ThemeAccentText}" Margin="0,0,0,6"/>
+                                <StackPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
+                                    <Grid Margin="0,0,0,6">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="Upgrade ID (4 chars):" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                        <TextBox x:Name="TxtNewUpgradeRawcode" Grid.Column="1" Style="{StaticResource Win10TextBox}" MaxLength="4" Text="Rhme" Padding="5,3"/>
+                                    </Grid>
+                                    <StackPanel Orientation="Horizontal">
+                                        <Button Content="+ Agregar" Style="{StaticResource Win10ClassicButton}" Padding="10,4" Margin="0,0,6,0" Click="BtnAddUpgradeEntry_Click"/>
+                                        <Button Content="- Quitar" Style="{StaticResource Win10ClassicButton}" Padding="10,4" Click="BtnRemoveUpgradeEntry_Click"/>
+                                    </StackPanel>
+                                </StackPanel>
+                                <ListBox x:Name="LstUpgradeData" DisplayMemberPath="Display" SelectionChanged="LstUpgradeData_SelectionChanged" BorderBrush="{DynamicResource Win10Border}"/>
+                            </DockPanel>
+                        </Border>
+                        <Border Grid.Column="2" Background="{DynamicResource Win10WindowBg}" BorderBrush="{DynamicResource Win10Border}" BorderThickness="1" Padding="12">
+                            <StackPanel x:Name="PnlUpgradeEditor" IsEnabled="False">
+                                <TextBlock Text="CONFIGURACIÓN DE MEJORA SELECCIONADA" FontWeight="Bold" Foreground="{DynamicResource ThemeAccentText}" Margin="0,0,0,8"/>
+                                <Grid Margin="0,0,0,8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="130"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Disponibilidad:" VerticalAlignment="Center"/>
+                                    <ComboBox x:Name="CmbUpgradeAvailability" Grid.Column="1" SelectionChanged="UpgradeField_Changed"/>
+                                </Grid>
+                                <Grid Margin="0,0,0,12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="130"/>
+                                        <ColumnDefinition Width="90"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Nivel (0-based):" VerticalAlignment="Center"/>
+                                    <TextBox x:Name="TxtUpgradeLevel" Grid.Column="1" Style="{StaticResource Win10TextBox}" Padding="5,3" TextChanged="UpgradeField_Changed"/>
+                                </Grid>
+                                <TextBlock Text="Jugadores afectados:" FontWeight="SemiBold" Margin="0,0,0,6"/>
+                                <WrapPanel x:Name="WpUpgradePlayers"/>
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+                </Grid>
+            </TabItem>
+
+            <!-- TAB 7: TABLAS ALEATORIAS (RANDOM UNIT & ITEM TABLES) -->
+            <TabItem x:Name="TabRandomTables">
+                <TabItem.Header>
+                    <StackPanel Orientation="Horizontal">
+                        <Image Source="pack://application:,,,/Assets/Icons/tab_units.png" Width="14" Height="14" Margin="0,0,5,0"/>
+                        <TextBlock Text="Tablas Aleatorias"
+                                   Foreground="{Binding (TextElement.Foreground), RelativeSource={RelativeSource AncestorType=ContentPresenter}}"
+                                   FontWeight="{Binding (TextElement.FontWeight), RelativeSource={RelativeSource AncestorType=ContentPresenter}}"
+                                   VerticalAlignment="Center"/>
+                    </StackPanel>
+                </TabItem.Header>
+                <Grid Margin="10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="12"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <!-- Izquierda: Random Unit Tables -->
+                    <Border Grid.Column="0" Background="{DynamicResource Win10WindowBg}" BorderBrush="{DynamicResource Win10Border}" BorderThickness="1" Padding="10">
+                        <DockPanel>
+                            <TextBlock DockPanel.Dock="Top" Text="TABLAS DE UNIDADES ALEATORIAS (RandomUnitTables)" FontWeight="Bold" Foreground="{DynamicResource ThemeAccentText}" Margin="0,0,0,6"/>
+                            <StackPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
+                                <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                                    <Button Content="+ Tabla Unidades" Style="{StaticResource Win10ClassicButton}" Padding="8,4" Margin="0,0,6,0" Click="BtnAddRandomUnitTable_Click"/>
+                                    <Button Content="- Quitar Tabla" Style="{StaticResource Win10ClassicButton}" Padding="8,4" Click="BtnRemoveRandomUnitTable_Click"/>
+                                </StackPanel>
+                                <StackPanel x:Name="PnlRandomUnitTableEdit" IsEnabled="False">
+                                    <TextBlock Text="Nombre de la Tabla:" FontSize="11.5" Margin="0,0,0,2"/>
+                                    <TextBox x:Name="TxtRutName" Style="{StaticResource Win10TextBox}" Padding="5,3" Margin="0,0,0,6" TextChanged="RandomUnitTable_Changed"/>
+                                    <TextBlock Text="Columnas (Unit/Building/Item, separadas por coma):" FontSize="11.5" Margin="0,0,0,2"/>
+                                    <TextBox x:Name="TxtRutTypes" Style="{StaticResource Win10TextBox}" Padding="5,3" Margin="0,0,0,6" TextChanged="RandomUnitTable_Changed" ToolTip="Ej. Unit, Unit"/>
+                                    <TextBlock Text="Sets (una línea por set: Prob%=raw1,raw2 — ej: 50=ngna,ngns):" FontSize="11.5" Margin="0,0,0,2"/>
+                                    <TextBox x:Name="TxtRutSets" Style="{StaticResource Win10TextBox}" Height="95" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" Padding="5,3" TextChanged="RandomUnitTable_Changed"/>
+                                </StackPanel>
+                            </StackPanel>
+                            <ListBox x:Name="LstRandomUnitTables" DisplayMemberPath="Display" SelectionChanged="LstRandomUnitTables_SelectionChanged" BorderBrush="{DynamicResource Win10Border}"/>
+                        </DockPanel>
+                    </Border>
+                    <!-- Derecha: Random Item Tables -->
+                    <Border Grid.Column="2" Background="{DynamicResource Win10WindowBg}" BorderBrush="{DynamicResource Win10Border}" BorderThickness="1" Padding="10">
+                        <DockPanel>
+                            <TextBlock DockPanel.Dock="Top" Text="TABLAS DE ÍTEMS ALEATORIOS (RandomItemTables)" FontWeight="Bold" Foreground="{DynamicResource ThemeAccentText}" Margin="0,0,0,6"/>
+                            <StackPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
+                                <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                                    <Button Content="+ Tabla Ítems" Style="{StaticResource Win10ClassicButton}" Padding="8,4" Margin="0,0,6,0" Click="BtnAddRandomItemTable_Click"/>
+                                    <Button Content="- Quitar Tabla" Style="{StaticResource Win10ClassicButton}" Padding="8,4" Click="BtnRemoveRandomItemTable_Click"/>
+                                </StackPanel>
+                                <StackPanel x:Name="PnlRandomItemTableEdit" IsEnabled="False">
+                                    <TextBlock Text="Nombre de la Tabla:" FontSize="11.5" Margin="0,0,0,2"/>
+                                    <TextBox x:Name="TxtRitName" Style="{StaticResource Win10TextBox}" Padding="5,3" Margin="0,0,0,6" TextChanged="RandomItemTable_Changed"/>
+                                    <TextBlock Text="Sets de Ítems (una línea por set: raw1:prob, raw2:prob — ej: phea:60, pman:40):" FontSize="11.5" Margin="0,0,0,2"/>
+                                    <TextBox x:Name="TxtRitSets" Style="{StaticResource Win10TextBox}" Height="140" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" Padding="5,3" TextChanged="RandomItemTable_Changed"/>
+                                </StackPanel>
+                            </StackPanel>
+                            <ListBox x:Name="LstRandomItemTables" DisplayMemberPath="Display" SelectionChanged="LstRandomItemTables_SelectionChanged" BorderBrush="{DynamicResource Win10Border}"/>
+                        </DockPanel>
                     </Border>
                 </Grid>
             </TabItem>

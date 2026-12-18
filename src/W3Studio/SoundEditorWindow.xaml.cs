@@ -276,6 +276,35 @@ public partial class SoundEditorWindow : Window
         TxtSoundFooterStatus.Text = $"📋 Copiado al portapapeles: {code}";
     }
 
+    private void BtnPlayMapAmbient_Click(object sender, RoutedEventArgs e)
+    {
+        if (_project == null || string.IsNullOrWhiteSpace(_settings.Warcraft3Dir))
+        {
+            TxtSoundFooterStatus.Text = "Abre un mapa con carpeta de Warcraft III 1.27b configurada para escuchar el ambiente.";
+            return;
+        }
+
+        string? key = _project.Regions.FirstOrDefault(r => !string.IsNullOrWhiteSpace(r.AmbientSound))?.AmbientSound;
+        if (string.IsNullOrWhiteSpace(key) && _project.MapInfo != null && _project.MapInfo.GlobalWeather != War3Net.Build.Common.WeatherType.None)
+            key = WarcraftBaseDataService.IntToRawcode((int)_project.MapInfo.GlobalWeather);
+
+        if (string.IsNullOrWhiteSpace(key))
+        {
+            TxtSoundFooterStatus.Text = "Este mapa no tiene clima global ni sonido ambiental en regiones (war3map.w3r).";
+            return;
+        }
+
+        using var mount = Wc3AssetMountService.OpenMount(_settings.Warcraft3Dir);
+        var paths = SoundEditorService.ResolveAmbientSoundPaths(key, mount, _project);
+        if (paths.Count == 0)
+        {
+            TxtSoundFooterStatus.Text = $"No se encontró sonido ambiental en Weather.slk / AmbienceSounds.slk para '{key}'.";
+            return;
+        }
+
+        PlayAudioByPath(paths[0]);
+    }
+
     private void GridMapSounds_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         LoadSoundIntoInspector(GridMapSounds.SelectedItem as W3SoundEntry);
@@ -315,6 +344,13 @@ public partial class SoundEditorWindow : Window
         TxtSndMinDist.Text = entry.MinDistance.ToString("0.#", CultureInfo.InvariantCulture);
         TxtSndMaxDist.Text = entry.MaxDistance.ToString("0.#", CultureInfo.InvariantCulture);
         TxtSndCutoff.Text = entry.DistanceCutoff.ToString("0.#", CultureInfo.InvariantCulture);
+        TxtSndConeIn.Text = entry.ConeAngleInside.ToString("0.#", CultureInfo.InvariantCulture);
+        TxtSndConeOut.Text = entry.ConeAngleOutside.ToString("0.#", CultureInfo.InvariantCulture);
+        TxtSndConeVol.Text = entry.ConeOutsideVolume.ToString(CultureInfo.InvariantCulture);
+        TxtSndPitchVar.Text = entry.PitchVariance.ToString("0.##", CultureInfo.InvariantCulture);
+        TxtSndConeX.Text = entry.ConeOrientationX.ToString("0.##", CultureInfo.InvariantCulture);
+        TxtSndConeY.Text = entry.ConeOrientationY.ToString("0.##", CultureInfo.InvariantCulture);
+        TxtSndConeZ.Text = entry.ConeOrientationZ.ToString("0.##", CultureInfo.InvariantCulture);
         Pnl3DDistances.IsEnabled = entry.Is3DSound && !entry.IsMusic;
 
         _suppressInspectorEvents = false;
@@ -365,6 +401,20 @@ public partial class SoundEditorWindow : Window
             _selectedSound.MaxDistance = Math.Max(100f, maxD);
         if (float.TryParse(TxtSndCutoff.Text.Replace(',', '.'), NumberStyles.Float, inv, out float cutD))
             _selectedSound.DistanceCutoff = Math.Max(100f, cutD);
+        if (float.TryParse(TxtSndConeIn.Text.Replace(',', '.'), NumberStyles.Float, inv, out float cIn))
+            _selectedSound.ConeAngleInside = Math.Clamp(cIn, 0f, 360f);
+        if (float.TryParse(TxtSndConeOut.Text.Replace(',', '.'), NumberStyles.Float, inv, out float cOut))
+            _selectedSound.ConeAngleOutside = Math.Clamp(cOut, 0f, 360f);
+        if (int.TryParse(TxtSndConeVol.Text.Trim(), NumberStyles.Integer, inv, out int cVol))
+            _selectedSound.ConeOutsideVolume = Math.Clamp(cVol, 0, 127);
+        if (float.TryParse(TxtSndPitchVar.Text.Replace(',', '.'), NumberStyles.Float, inv, out float pVar))
+            _selectedSound.PitchVariance = Math.Clamp(pVar, 0f, 4f);
+        if (float.TryParse(TxtSndConeX.Text.Replace(',', '.'), NumberStyles.Float, inv, out float cx))
+            _selectedSound.ConeOrientationX = cx;
+        if (float.TryParse(TxtSndConeY.Text.Replace(',', '.'), NumberStyles.Float, inv, out float cy))
+            _selectedSound.ConeOrientationY = cy;
+        if (float.TryParse(TxtSndConeZ.Text.Replace(',', '.'), NumberStyles.Float, inv, out float cz))
+            _selectedSound.ConeOrientationZ = cz;
 
         Pnl3DDistances.IsEnabled = _selectedSound.Is3DSound && !_selectedSound.IsMusic;
         MarkDirty();

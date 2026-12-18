@@ -139,9 +139,15 @@ public partial class MainWindow
 
     // ==================== MENÚ ESCENARIO Y AVANZADO ====================
 
+    private TerrainOperationsService.TerrainClipboardBlock? _terrainBlockClipboard;
+
     private void BtnOpenScenarioDescription_Click(object sender, RoutedEventArgs e) => OpenScenarioWindow(0);
     private void BtnOpenScenarioPlayers_Click(object sender, RoutedEventArgs e) => OpenScenarioWindow(1);
     private void BtnOpenScenarioForces_Click(object sender, RoutedEventArgs e) => OpenScenarioWindow(2);
+    private void BtnOpenScenarioMapSize_Click(object sender, RoutedEventArgs e) => OpenScenarioWindow(3);
+    private void BtnOpenScenarioTechtree_Click(object sender, RoutedEventArgs e) => OpenScenarioWindow(4);
+    private void BtnOpenScenarioUpgrades_Click(object sender, RoutedEventArgs e) => OpenScenarioWindow(5);
+    private void BtnOpenScenarioRandomTables_Click(object sender, RoutedEventArgs e) => OpenScenarioWindow(6);
 
     private void OpenScenarioWindow(int tabIndex)
     {
@@ -151,17 +157,103 @@ public partial class MainWindow
             return;
         }
 
-        var win = new ScenarioWindow(_currentProject, _blpIconService, () =>
+        ScenarioWindow? win = null;
+        win = new ScenarioWindow(_currentProject, _blpIconService, () =>
         {
+            MapScriptSyncService.SyncScenarioToW3iAndJass(_currentProject);
             UpdateMapHeaderOverlay();
             UpdateTestButtonState();
+            if (win?.TerrainWasResized == true)
+            {
+                MapViewport.LoadProject(_currentProject);
+                _ = Map3DViewport.LoadMapAsync(_currentProject);
+            }
             Title = $"Warcraft III World Editor — [{_currentProject.FileName} - {StripColorCodes(_currentProject.MapName)}] (1.27b)";
-            TxtStatusBarLeft.Text = "Propiedades de escenario actualizadas (recuerda Guardar Ctrl+S).";
+            TxtStatusBarLeft.Text = win?.TerrainWasResized == true
+                ? $"Mapa redimensionado a {_currentProject.Terrain.GridWidth - 1}×{_currentProject.Terrain.GridHeight - 1} celdas (recuerda Guardar Ctrl+S)."
+                : "Propiedades de escenario actualizadas (recuerda Guardar Ctrl+S).";
         }, tabIndex)
         {
             Owner = this
         };
         win.ShowDialog();
+    }
+
+    private void BtnCopyTerrainBlock_Click(object sender, RoutedEventArgs e)
+    {
+        CopyTerrainBlockAroundCursor(halfSizeCells: 4, includeEntities: true);
+    }
+
+    private async void BtnPasteTerrainBlock_Click(object sender, RoutedEventArgs e)
+    {
+        await PasteTerrainBlockAtCursorAsync(pasteEntities: true);
+    }
+
+    private bool CopyTerrainBlockAroundCursor(int halfSizeCells, bool includeEntities)
+    {
+        if (_currentProject?.Terrain?.RawW3eBytes == null)
+            return false;
+
+        var t = _currentProject.Terrain;
+        int centerX = Math.Clamp((int)MathF.Round((_lastCursorWx - t.OffsetX) / 128f), 0, t.GridWidth - 1);
+        int centerY = Math.Clamp((int)MathF.Round((_lastCursorWy - t.OffsetY) / 128f), 0, t.GridHeight - 1);
+
+        _terrainBlockClipboard = TerrainOperationsService.CopyTerrainBlock(
+            _currentProject,
+            centerX - halfSizeCells,
+            centerY - halfSizeCells,
+            centerX + halfSizeCells,
+            centerY + halfSizeCells,
+            includeEntities);
+
+        TxtStatusBarLeft.Text = $"Bloque de terreno {_terrainBlockClipboard.WidthCorners - 1}×{_terrainBlockClipboard.HeightCorners - 1} celdas copiado ({_terrainBlockClipboard.Units.Count} unidades, {_terrainBlockClipboard.Doodads.Count} decorados).";
+        return true;
+    }
+
+    private async System.Threading.Tasks.Task PasteTerrainBlockAtCursorAsync(bool pasteEntities)
+    {
+        if (_currentProject?.Terrain?.RawW3eBytes == null || _terrainBlockClipboard == null)
+        {
+            TxtStatusBarLeft.Text = "No hay ningún bloque de terreno copiado en el portapapeles.";
+            return;
+        }
+
+        var t = _currentProject.Terrain;
+        int centerX = Math.Clamp((int)MathF.Round((_lastCursorWx - t.OffsetX) / 128f), 0, t.GridWidth - 1);
+        int centerY = Math.Clamp((int)MathF.Round((_lastCursorWy - t.OffsetY) / 128f), 0, t.GridHeight - 1);
+        int targetX = centerX - (_terrainBlockClipboard.WidthCorners / 2);
+        int targetY = centerY - (_terrainBlockClipboard.HeightCorners / 2);
+
+        CommitTerrainStrokeUndo();
+        var snapshot = (byte[])t.RawW3eBytes.Clone();
+
+        var dab = TerrainOperationsService.PasteTerrainBlock(
+            _currentProject,
+            targetX,
+            targetY,
+            _terrainBlockClipboard,
+            pasteEntities,
+            out _,
+            out _,
+            out var pastedUnits,
+            out var pastedDoodads);
+
+        if (dab.Modified)
+        {
+            var edit = TerrainStrokeUndoEdit.TryCreateFromSnapshots("Pegar Bloque de Terreno", _currentProject, snapshot, ApplyTerrainUndoPatchAsync);
+            if (edit != null)
+                _undoService.Record(edit);
+            MapViewport.MarkViewportDirty();
+            UpdateTestButtonState();
+            await Map3DViewport.PatchW3eCornersAsync(dab);
+        }
+
+        if (pastedUnits.Count > 0 || pastedDoodads.Count > 0)
+        {
+            _ = Map3DViewport.LoadMapAsync(_currentProject);
+        }
+
+        TxtStatusBarLeft.Text = $"Bloque de terreno pegado ({dab.Patches.Count} esquinas, {pastedUnits.Count} unidades, {pastedDoodads.Count} decorados).";
     }
 
     private void BtnOpenGameplayConstants_Click(object sender, RoutedEventArgs e) => OpenGameConstantsWindow(0);
@@ -1934,6 +2026,8 @@ public partial class MainWindow
             case "copy":
                 if (CopySelectedEntitiesToClipboard())
                     TxtStatusBarLeft.Text = $"{_entityClipboard.Count} entidad(es) copiada(s). Usa Ctrl+V para pegar.";
+                else if (CmbPaletteSource.SelectedIndex == 0)
+                    CopyTerrainBlockAroundCursor(halfSizeCells: 4, includeEntities: true);
                 break;
 
             case "cut":
@@ -1946,7 +2040,10 @@ public partial class MainWindow
                 break;
 
             case "paste":
-                PasteEntitiesFromClipboard(targetWx, targetWy, offsetFallback: false);
+                if (_entityClipboard.Count > 0)
+                    PasteEntitiesFromClipboard(targetWx, targetWy, offsetFallback: false);
+                else if (_terrainBlockClipboard != null)
+                    _ = PasteTerrainBlockAtCursorAsync(pasteEntities: true);
                 break;
 
             case "duplicate":

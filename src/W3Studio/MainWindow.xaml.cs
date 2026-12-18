@@ -46,6 +46,8 @@ public partial class MainWindow : Window
     private bool _suppressTerrainUiEvents;
     private static readonly string[] LightingPresets = ["Dawn", "Noon", "Dusk", "Midnight"];
     private int _lightingPresetIndex = 1; // Noon
+    private int _gridLevel = 0; // WE 1.27b G cycle: 0=Off, 1=Small 128, 2=Medium 512, 3=Large 2048
+    private int _terrainViewMode = 0; // WE 1.27b T cycle: 0=Textured, 1=Wireframe, 2=Hidden
     private static readonly (string Key, string Label)[] SkyPresets =
     [
         ("auto", "Auto (Map)"),
@@ -1075,6 +1077,8 @@ public partial class MainWindow : Window
 
     private float _current3DCameraDistance = 1650f;
     private float _current3DCameraAngleDeg = 90f;
+    private float _last3DTargetX;
+    private float _last3DTargetY;
     private float[] _last3DFrustumCorners = Array.Empty<float>();
 
     private void MapViewport_CameraChanged()
@@ -1090,6 +1094,8 @@ public partial class MainWindow : Window
     {
         _current3DCameraDistance = Math.Clamp(distance, 300f, 18000f);
         _current3DCameraAngleDeg = ((angleDeg % 360f) + 360f) % 360f;
+        _last3DTargetX = targetX;
+        _last3DTargetY = targetY;
         _last3DFrustumCorners = corners ?? Array.Empty<float>();
 
         if (TxtSidebarDistance != null)
@@ -1109,17 +1115,19 @@ public partial class MainWindow : Window
         if (t.WorldWidth <= 1 || t.WorldHeight <= 1)
             return;
 
-        const double miniSize = 198.0;
+        double miniW = CanvasMinimapOverlay != null && CanvasMinimapOverlay.ActualWidth > 16 ? CanvasMinimapOverlay.ActualWidth : 198.0;
+        double miniH = CanvasMinimapOverlay != null && CanvasMinimapOverlay.ActualHeight > 16 ? CanvasMinimapOverlay.ActualHeight : 198.0;
+
         Point WorldToMini(double wx, double wy)
         {
             double u = (wx - t.OffsetX) / t.WorldWidth;
             double v = (wy - t.OffsetY) / t.WorldHeight;
-            double mx = Math.Clamp(u * miniSize, 1.0, miniSize - 1.0);
-            double my = Math.Clamp((1.0 - v) * miniSize, 1.0, miniSize - 1.0);
+            double mx = Math.Clamp(u * miniW, 1.0, miniW - 1.0);
+            double my = Math.Clamp((1.0 - v) * miniH, 1.0, miniH - 1.0);
             return new Point(mx, my);
         }
 
-        if (corners is { Length: >= 8 })
+        if (corners is { Length: >= 8 } && corners.Take(8).All(f => float.IsFinite(f)))
         {
             PolyMinimapCamera.Points = new PointCollection
             {
@@ -1153,7 +1161,7 @@ public partial class MainWindow : Window
 
         if (_last3DFrustumCorners.Length >= 8)
         {
-            UpdateMinimapCameraFrustumFrom3D(0, 0, _current3DCameraDistance, _last3DFrustumCorners);
+            UpdateMinimapCameraFrustumFrom3D(_last3DTargetX, _last3DTargetY, _current3DCameraDistance, _last3DFrustumCorners);
             return;
         }
 
@@ -1216,8 +1224,10 @@ public partial class MainWindow : Window
             return;
 
         var t = _currentProject.Terrain;
-        var u = Math.Clamp(pt.X / 198.0, 0.0, 1.0);
-        var v = Math.Clamp(1.0 - (pt.Y / 198.0), 0.0, 1.0);
+        double miniW = ImgSidebarMinimap != null && ImgSidebarMinimap.ActualWidth > 16 ? ImgSidebarMinimap.ActualWidth : 198.0;
+        double miniH = ImgSidebarMinimap != null && ImgSidebarMinimap.ActualHeight > 16 ? ImgSidebarMinimap.ActualHeight : 198.0;
+        var u = Math.Clamp(pt.X / miniW, 0.0, 1.0);
+        var v = Math.Clamp(1.0 - (pt.Y / miniH), 0.0, 1.0);
         var wx = t.OffsetX + (u * t.WorldWidth);
         var wy = t.OffsetY + (v * t.WorldHeight);
         MapViewport.CenterOnWorldPoint(wx, wy);
@@ -1253,7 +1263,19 @@ public partial class MainWindow : Window
             ChkShowPathing?.IsChecked == true,
             ChkShowBounds?.IsChecked == true,
             MenuToggleWeather?.IsChecked != false,
-            showCameras: ChkShowCameras?.IsChecked == true);
+            showCameras: ChkShowCameras?.IsChecked == true,
+            gridLevel: ChkShowGrid?.IsChecked == true ? Math.Max(1, _gridLevel) : 0);
+
+        Map3DViewport.SetViewOptions(
+            showFog: MenuToggleFog?.IsChecked != false,
+            showLighting: MenuToggleLighting?.IsChecked != false,
+            showShadows: MenuToggleShadows?.IsChecked != false,
+            showWater: MenuToggleWater?.IsChecked != false,
+            showSky: MenuToggleSky?.IsChecked != false,
+            showPathing: ChkShowPathing?.IsChecked == true,
+            terrainMode: _terrainViewMode,
+            gridLevel: ChkShowGrid?.IsChecked == true ? Math.Max(1, _gridLevel) : 0,
+            lockGameView: MenuLockGameView?.IsChecked == true);
 
         if (_currentProject != null)
         {
@@ -2284,7 +2306,65 @@ public partial class MainWindow : Window
         SyncTerrainBrushToViewport();
     }
 
-    private void MenuToggleGrid_Click(object sender, RoutedEventArgs e) => ChkShowGrid.IsChecked = !(ChkShowGrid.IsChecked == true);
+    private void MenuToggleGrid_Click(object sender, RoutedEventArgs e)
+    {
+        _gridLevel = (_gridLevel + 1) % 4;
+        ChkShowGrid.IsChecked = _gridLevel > 0;
+        string label = _gridLevel switch
+        {
+            1 => "Pequeña (128)",
+            2 => "Mediana (512)",
+            3 => "Grande (2048)",
+            _ => "Oculta"
+        };
+        TxtStatusBarLeft.Text = $"Cuadrícula (G): {label}";
+        Sync3DLayersAndRegions();
+    }
+
+    private void MenuCycleTerrainMode_Click(object sender, RoutedEventArgs e)
+    {
+        _terrainViewMode = (_terrainViewMode + 1) % 3;
+        string label = _terrainViewMode switch
+        {
+            1 => "Wireframe (Malla)",
+            2 => "Oculto",
+            _ => "Texturado"
+        };
+        TxtStatusBarLeft.Text = $"Terreno (T): {label}";
+        Sync3DLayersAndRegions();
+    }
+
+    private void BtnGameViewSettings_Click(object sender, RoutedEventArgs e)
+    {
+        TabMapViewport.IsSelected = true;
+        if (MenuToggleLighting != null) MenuToggleLighting.IsChecked = true;
+        if (MenuToggleFog != null) MenuToggleFog.IsChecked = true;
+        if (MenuToggleShadows != null) MenuToggleShadows.IsChecked = true;
+        if (MenuToggleSky != null) MenuToggleSky.IsChecked = true;
+        if (MenuToggleWeather != null) MenuToggleWeather.IsChecked = true;
+        _current3DCameraDistance = 1650f;
+        _current3DCameraAngleDeg = 90f;
+        MapViewport.ResetCameraToStandardEditorView();
+        Map3DViewport?.ApplyGameViewSettings();
+        TxtStatusBarLeft.Text = "Vista de Juego WC3 1.27b aplicada (V: 1650, 304°, Niebla/Cielo/Clima/Sombras ON).";
+    }
+
+    private void MenuLockGameView_Click(object sender, RoutedEventArgs e)
+    {
+        if (MenuLockGameView != null && !ReferenceEquals(sender, MenuLockGameView))
+            MenuLockGameView.IsChecked = !MenuLockGameView.IsChecked;
+        bool locked = MenuLockGameView?.IsChecked == true;
+        Sync3DLayersAndRegions();
+        TxtStatusBarLeft.Text = locked
+            ? "🔒 Bloqueado a Vista de Juego (Shift+V: solo paneo permitido)."
+            : "🔓 Vista de Juego desbloqueada (cámara libre).";
+    }
+
+    private void MenuViewOption_Click(object sender, RoutedEventArgs e)
+    {
+        Sync3DLayersAndRegions();
+    }
+
     private void MenuTogglePathing_Click(object sender, RoutedEventArgs e) => ChkShowPathing.IsChecked = !(ChkShowPathing.IsChecked == true);
     private void MenuToggleBounds_Click(object sender, RoutedEventArgs e) => ChkShowBounds.IsChecked = !(ChkShowBounds.IsChecked == true);
     private void MenuToggleWeather_Click(object sender, RoutedEventArgs e)
@@ -3675,6 +3755,54 @@ endlibrary
         await SaveAndCompileMapAsync(forceFullCompile: false);
     }
 
+    private async void BtnCalculateShadowsAndSave_Click(object sender, RoutedEventArgs e)
+    {
+        if (_currentProject == null)
+        {
+            MessageBox.Show(this, "Abre un mapa primero para calcular sombras (war3map.shd).", "Calcular Sombras", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        try
+        {
+            Mouse.OverrideCursor = Cursors.Wait;
+            TxtStatusBarLeft.Text = "Calculando sombras reales del mapa (war3map.shd)...";
+
+            MapShadowAndMinimapService.ShadowBakeStats? bakeStats = null;
+            byte[] shdBytes = await Task.Run(() =>
+            {
+                var bytes = MapShadowAndMinimapService.CalculateShadowMapShd(
+                    _currentProject,
+                    _baseDataService,
+                    _blpIconService,
+                    out var st,
+                    (pct, msg) => Dispatcher.BeginInvoke(() => TxtStatusBarLeft.Text = $"[{pct}%] {msg}"));
+                bakeStats = st;
+                return bytes;
+            });
+
+            _currentProject.RawMpqFiles["war3map.shd"] = shdBytes;
+            _currentProject.HasTerrainEdits = true;
+            Map3DViewport?.ReloadShadowMap(shdBytes);
+
+            Mouse.OverrideCursor = null;
+            bool saved = await SaveAndCompileMapAsync(forceFullCompile: false);
+            if (saved && bakeStats != null)
+            {
+                TxtStatusBarLeft.Text = $"Sombras reales calculadas y mapa guardado ({bakeStats.ShadowedSubcells:N0} subceldas en sombra, {bakeStats.DoodadMeshCount:N0} modelos MDX).";
+            }
+        }
+        catch (Exception ex)
+        {
+            Mouse.OverrideCursor = null;
+            MessageBox.Show(this, $"Error al calcular sombras (war3map.shd):\n\n{ex.Message}", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+        finally
+        {
+            Mouse.OverrideCursor = null;
+        }
+    }
+
     private void CmbTestPlayerSlot_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (!IsLoaded || _settings == null) return;
@@ -3750,7 +3878,9 @@ endlibrary
                 ? $"Lanzando {instances} ventanas de Warcraft III 1.27b para prueba LAN..."
                 : $"Lanzando '{_currentProject.FileName}' como Jugador {slot + 1} en Warcraft III 1.27b...";
 
-            TestMapRunnerService.LaunchTestMap(_currentProject.FilePath, _settings, slot, instances);
+            string mapPath = _currentProject.FilePath;
+            var statusProgress = new Progress<string>(msg => TxtStatusBarLeft.Text = msg);
+            await Task.Run(() => TestMapRunnerService.LaunchTestMap(mapPath, _settings, slot, instances, statusProgress));
 
             TxtStatusBarLeft.Text = instances > 1
                 ? $"▶ {instances} instancias abiertas en modo ventana (crea partida LAN con 'Maps\\Test\\WorldEditTestMap')."
@@ -4062,12 +4192,33 @@ endlibrary
             BtnRedo_Click(sender, e);
             e.Handled = true;
         }
+        else if (Keyboard.Modifiers == ModifierKeys.Shift && e.Key == Key.V && TabMapViewport.IsSelected && !IsTextInputFocused())
+        {
+            MenuLockGameView_Click(sender, e);
+            e.Handled = true;
+        }
         else if (Keyboard.Modifiers == ModifierKeys.None && TabMapViewport.IsSelected && !IsTextInputFocused())
         {
             if (e.Key == Key.G) { MenuToggleGrid_Click(sender, e); e.Handled = true; }
+            else if (e.Key == Key.T) { MenuCycleTerrainMode_Click(sender, e); e.Handled = true; }
+            else if (e.Key == Key.V) { BtnGameViewSettings_Click(sender, e); e.Handled = true; }
+            else if (e.Key == Key.L)
+            {
+                if (MenuToggleLighting != null) MenuToggleLighting.IsChecked = !MenuToggleLighting.IsChecked;
+                Sync3DLayersAndRegions();
+                TxtStatusBarLeft.Text = MenuToggleLighting?.IsChecked == true ? "Iluminación DNC (L): Activada" : "Iluminación DNC (L): Desactivada (Fullbright)";
+                e.Handled = true;
+            }
+            else if (e.Key == Key.F)
+            {
+                if (MenuToggleFog != null) MenuToggleFog.IsChecked = !MenuToggleFog.IsChecked;
+                Sync3DLayersAndRegions();
+                TxtStatusBarLeft.Text = MenuToggleFog?.IsChecked == true ? "Niebla (F): Activada" : "Niebla (F): Desactivada";
+                e.Handled = true;
+            }
+            else if (e.Key == Key.E || e.Key == Key.W) { MenuToggleWeather_Click(sender, e); e.Handled = true; }
             else if (e.Key == Key.P) { MenuTogglePathing_Click(sender, e); e.Handled = true; }
             else if (e.Key == Key.B) { MenuToggleBounds_Click(sender, e); e.Handled = true; }
-            else if (e.Key == Key.W) { MenuToggleWeather_Click(sender, e); e.Handled = true; }
             else if (e.Key == Key.U) { MenuToggleUnits_Click(sender, e); e.Handled = true; }
             else if (e.Key == Key.D) { MenuToggleDoodads_Click(sender, e); e.Handled = true; }
             else if (e.Key == Key.R) { MenuToggleRegions_Click(sender, e); e.Handled = true; }

@@ -125,8 +125,9 @@ public sealed class BlockO4CollisionAnimsCameraTests
                 const rayPickVolume = sandbox.window.W3StudioRayPickVolume;
                 const buildAnimSet = sandbox.window.W3StudioBuildAnimSet;
                 const pickStand = sandbox.window.W3StudioPickStandSequence;
+                const resolveAnimProps = sandbox.window.W3StudioResolveUnitAnimProps;
                 const CameraHeightField = sandbox.window.W3StudioCameraHeightField;
-                if (!modelPickVolumes || !rayPickVolume || !buildAnimSet || !pickStand || !CameraHeightField) {
+                if (!modelPickVolumes || !rayPickVolume || !buildAnimSet || !pickStand || !resolveAnimProps || !CameraHeightField) {
                   throw new Error('Missing Block O4 global exports');
                 }
 
@@ -262,6 +263,49 @@ public sealed class BlockO4CollisionAnimsCameraTests
                 const nagaSet = buildAnimSet(nagaSeqs, []);
                 if (nagaSet.standVariants.length !== 2 || !nagaSet.standVariants.includes(3) || !nagaSet.standVariants.includes(4)) {
                   throw new Error('Naga plain stands should be only [3, 4], got ' + JSON.stringify(nagaSet.standVariants));
+                }
+
+                // 5. Planted Night Elf Ancients & Custom Rooted Buildings in Editor
+                const fullTreeSeqs = [
+                  { name: 'Stand Upgrade First Second' },
+                  { name: 'Walk' },
+                  { name: 'Morph' },
+                  { name: 'stand birth alternate work upgrade first second' },
+                  { name: 'Stand Alternate Upgrade First Second' },
+                  { name: 'Morph Alternate' }
+                ];
+                const etolProps = resolveAnimProps('etol', [], true, '', fullTreeSeqs);
+                if (pickStand(fullTreeSeqs, etolProps) !== 4) {
+                  throw new Error('Planted Tree of Life (etol) must pick Stand Alternate Upgrade First Second');
+                }
+                const etoaProps = resolveAnimProps('etoa', ['upgrade', 'first'], true, '', fullTreeSeqs);
+                if (pickStand(fullTreeSeqs, etoaProps) !== 4) {
+                  throw new Error('Planted Tree of Ages (etoa) must pick Stand Alternate Upgrade First Second');
+                }
+                const aowSeqs = [
+                  { name: '' }, { name: 'Stand - 1' }, { name: 'Stand- 2' }, { name: 'Walk' },
+                  { name: 'Morph' }, { name: 'stand alternate' }, { name: 'Morph Alternate' }, { name: 'stand work alternate' }
+                ];
+                const eaomProps = resolveAnimProps('eaom', [], true, '', aowSeqs);
+                if (pickStand(aowSeqs, eaomProps) !== 5) {
+                  throw new Error('Planted Ancient of War (eaom) must pick stand alternate (index 5)');
+                }
+                const customAncientProps = resolveAnimProps('e000', [], true, '', aowSeqs);
+                if (pickStand(aowSeqs, customAncientProps) !== 5) {
+                  throw new Error('Custom rooted Ancient building (e000) must auto-detect alternate stand');
+                }
+                const protSeqs = [
+                  { name: 'Stand' }, { name: 'Stand 2' }, { name: 'Walk' },
+                  { name: 'Morph' }, { name: 'Stand Walk Alternate' }, { name: 'Morph Alternate' }
+                ];
+                const etrpProps = resolveAnimProps('etrp', [], true, '', protSeqs);
+                if (pickStand(protSeqs, etrpProps) !== 4) {
+                  throw new Error('Planted Ancient Protector (etrp) must pick Stand Walk Alternate (index 4)');
+                }
+                const waygateSeqs = [{ name: 'Stand' }, { name: 'Stand Alternate' }, { name: 'Death' }];
+                const nwgtProps = resolveAnimProps('nwgt', [], true, '', waygateSeqs);
+                if (pickStand(waygateSeqs, nwgtProps) !== 0) {
+                  throw new Error('Waygate (no Walk/Morph) must keep plain Stand (index 0)');
                 }
 
                 // =========================================================

@@ -382,6 +382,7 @@
                                             <TextBlock Text="Añadir Evento..."/>
                                         </StackPanel>
                                     </Button>
+                                    <Button Content="Catálogo 1.27b..." Style="{DynamicResource WeToolbarIconBtn}" Margin="0,0,4,0" ToolTip="Añadir cualquier evento oficial de UI\TriggerData.txt (WTG v7 nativo)" Click="BtnAddNativeEvent_Click"/>
                                     <Button Content="Modificar..." Style="{DynamicResource WeToolbarIconBtn}" Margin="0,0,4,0" Click="BtnEditEvent_Click"/>
                                     <Button Content="Borrar" Style="{DynamicResource WeToolbarIconBtn}" Margin="0,0,4,0" Click="BtnDeleteEvent_Click"/>
                                     <Button Content="▲" Width="24" Style="{DynamicResource WeToolbarIconBtn}" Margin="0,0,2,0" ToolTip="Subir evento" Click="BtnMoveEventUp_Click"/>
@@ -439,6 +440,7 @@
                                             <TextBlock Text="Añadir Condición..."/>
                                         </StackPanel>
                                     </Button>
+                                    <Button Content="Catálogo 1.27b..." Style="{DynamicResource WeToolbarIconBtn}" Margin="0,0,4,0" ToolTip="Añadir cualquier condición oficial de UI\TriggerData.txt (WTG v7 nativo)" Click="BtnAddNativeCondition_Click"/>
                                     <Button Content="Modificar..." Style="{DynamicResource WeToolbarIconBtn}" Margin="0,0,4,0" Click="BtnEditCondition_Click"/>
                                     <Button Content="Borrar" Style="{DynamicResource WeToolbarIconBtn}" Margin="0,0,4,0" Click="BtnDeleteCondition_Click"/>
                                     <Button Content="▲" Width="24" Style="{DynamicResource WeToolbarIconBtn}" Margin="0,0,2,0" ToolTip="Subir condición" Click="BtnMoveConditionUp_Click"/>
@@ -496,6 +498,7 @@
                                             <TextBlock Text="Añadir Acción..."/>
                                         </StackPanel>
                                     </Button>
+                                    <Button Content="Catálogo 1.27b..." Style="{DynamicResource WeToolbarIconBtn}" Margin="0,0,4,0" ToolTip="Añadir cualquier acción oficial de UI\TriggerData.txt (WTG v7 nativo)" Click="BtnAddNativeAction_Click"/>
                                     <Button Content="Modificar..." Style="{DynamicResource WeToolbarIconBtn}" Margin="0,0,4,0" Click="BtnEditAction_Click"/>
                                     <Button Content="Duplicar" Style="{DynamicResource WeToolbarIconBtn}" Margin="0,0,4,0" Click="BtnDuplicateAction_Click"/>
                                     <Button Content="Borrar" Style="{DynamicResource WeToolbarIconBtn}" Margin="0,0,4,0" Click="BtnDeleteAction_Click"/>

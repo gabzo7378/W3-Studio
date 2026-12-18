@@ -65,8 +65,14 @@
                     <Button x:Name="BtnAutoFillLevels" Style="{StaticResource Win10ClassicButton}" Margin="0,0,4,0" ToolTip="Auto-rellenar todos los niveles de un campo numérico (Habilidades / Mejoras)" Click="BtnAutoFillLevels_Click">
                         <TextBlock x:Name="TxtBtnAutoFill" Text="Auto-Fill Niveles..." VerticalAlignment="Center"/>
                     </Button>
-                    <Button x:Name="BtnTooltipStudio" Style="{StaticResource Win10ClassicButton}" Margin="0,0,8,0" ToolTip="Abrir Estudio de Colorizer, Degradados RGB, Tooltips y Grilla Hotkeys QWER (4×3)" Click="BtnTooltipStudio_Click">
+                    <Button x:Name="BtnTooltipStudio" Style="{StaticResource Win10ClassicButton}" Margin="0,0,6,0" ToolTip="Abrir Estudio de Colorizer, Degradados RGB, Tooltips y Grilla Hotkeys QWER (4×3)" Click="BtnTooltipStudio_Click">
                         <TextBlock Text="🎨 Colorizer &amp; Hotkeys QWER..." VerticalAlignment="Center"/>
+                    </Button>
+                    <Button x:Name="BtnImportObjectData" Style="{StaticResource Win10ClassicButton}" Margin="0,0,4,0" ToolTip="Importar datos de la pestaña actual (.w3u/.w3t/.w3b/.w3d/.w3a/.w3h/.w3q) o archivo completo (.w3o)" Click="BtnImportObjectData_Click">
+                        <TextBlock Text="📥 Importar (.w3*)" VerticalAlignment="Center"/>
+                    </Button>
+                    <Button x:Name="BtnExportObjectData" Style="{StaticResource Win10ClassicButton}" Margin="0,0,8,0" ToolTip="Exportar pestaña actual (.w3u..w3q) o todos los objetos (.w3o)" Click="BtnExportObjectData_Click">
+                        <TextBlock Text="📤 Exportar (.w3*)" VerticalAlignment="Center"/>
                     </Button>
                 </StackPanel>
             </DockPanel>

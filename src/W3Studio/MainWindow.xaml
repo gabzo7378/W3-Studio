@@ -35,6 +35,7 @@
                 <MenuItem Header="Abrir Mapa (.w3x / .w3m)..." InputGestureText="Ctrl+O" Click="BtnOpenMap_Click"/>
                 <MenuItem Header="Editor de Campañas (.w3n)..." Click="BtnOpenCampaignEditor_Click"/>
                 <MenuItem Header="Guardar Mapa" InputGestureText="Ctrl+S" Click="BtnSaveMap_Click"/>
+                <MenuItem x:Name="MenuCalculateShadowsAndSave" Header="Calcular Sombras y Guardar Mapa..." Click="BtnCalculateShadowsAndSave_Click"/>
                 <MenuItem Header="Cerrar Mapa" Click="BtnCloseMap_Click"/>
                 <MenuItem x:Name="MenuRecentMaps" Header="Mapas Recientes"/>
                 <Separator/>
@@ -52,14 +53,24 @@
                 <MenuItem Header="Variables Globales (war3map.wtg)..." InputGestureText="Ctrl+B" Click="BtnFocusGlobalSearch_Click"/>
             </MenuItem>
             <MenuItem Header="_Ver">
+                <MenuItem Header="Vista de Juego (Game View Settings)" InputGestureText="V" Click="BtnGameViewSettings_Click"/>
+                <MenuItem x:Name="MenuLockGameView" Header="Bloquear a Vista de Juego (Lock to Game View)" InputGestureText="Shift+V" IsCheckable="True" IsChecked="False" Click="MenuLockGameView_Click"/>
                 <MenuItem Header="Vista Estándar del Editor (Distancia 1650)" Click="BtnStandardEditorCamera_Click"/>
                 <MenuItem Header="Ver Mapa Completo" InputGestureText="Home" Click="BtnResetMapCamera_Click"/>
                 <MenuItem Header="Ir a Siguiente Start Location" Click="BtnCycleStartLocations_Click"/>
                 <Separator/>
-                <MenuItem Header="Mostrar Cuadrícula (Grid)" InputGestureText="G" Click="MenuToggleGrid_Click"/>
-                <MenuItem Header="Mostrar Pathing (WPM)" InputGestureText="P" Click="MenuTogglePathing_Click"/>
+                <MenuItem x:Name="MenuCycleGrid" Header="Cuadrícula / Grid (Ninguna → 128 → 512 → 2048)" InputGestureText="G" Click="MenuToggleGrid_Click"/>
+                <MenuItem x:Name="MenuCycleTerrainMode" Header="Terreno (Texturado → Wireframe → Oculto)" InputGestureText="T" Click="MenuCycleTerrainMode_Click"/>
+                <MenuItem Header="Mostrar Pathing 3D (WPM)" InputGestureText="P" Click="MenuTogglePathing_Click"/>
                 <MenuItem Header="Mostrar Camera Bounds / Playable" InputGestureText="B" Click="MenuToggleBounds_Click"/>
-                <MenuItem x:Name="MenuToggleWeather" Header="Efectos de Clima Global" InputGestureText="W" IsCheckable="True" IsChecked="True" Click="MenuToggleWeather_Click"/>
+                <Separator/>
+                <MenuItem x:Name="MenuToggleLighting" Header="Iluminación DNC (Lighting)" InputGestureText="L" IsCheckable="True" IsChecked="True" Click="MenuViewOption_Click"/>
+                <MenuItem x:Name="MenuToggleFog" Header="Niebla Atmosférica (Fog)" InputGestureText="F" IsCheckable="True" IsChecked="True" Click="MenuViewOption_Click"/>
+                <MenuItem x:Name="MenuToggleShadows" Header="Sombras (Shadows)" IsCheckable="True" IsChecked="True" Click="MenuViewOption_Click"/>
+                <MenuItem x:Name="MenuToggleWater" Header="Agua (Water)" IsCheckable="True" IsChecked="True" Click="MenuViewOption_Click"/>
+                <MenuItem x:Name="MenuToggleSky" Header="Cielo (Sky)" IsCheckable="True" IsChecked="True" Click="MenuViewOption_Click"/>
+                <MenuItem x:Name="MenuToggleWeather" Header="Efectos de Clima (Weather.slk)" InputGestureText="E" IsCheckable="True" IsChecked="True" Click="MenuToggleWeather_Click"/>
+                <Separator/>
                 <MenuItem Header="Mostrar Unidades" InputGestureText="U" Click="MenuToggleUnits_Click"/>
                 <MenuItem Header="Mostrar Árboles y Doodads" InputGestureText="D" Click="MenuToggleDoodads_Click"/>
                 <MenuItem Header="Mostrar Regiones (Rects)" InputGestureText="R" Click="MenuToggleRegions_Click"/>
@@ -109,8 +120,24 @@
                 <MenuItem Header="Fuerzas y Alianzas (Forces)..." Click="BtnOpenScenarioForces_Click">
                     <MenuItem.Icon><Image Source="pack://application:,,,/Assets/Icons/scenario.png" Width="16" Height="16"/></MenuItem.Icon>
                 </MenuItem>
+                <Separator/>
+                <MenuItem Header="Tamaño de Mapa y Límites de Cámara..." Click="BtnOpenScenarioMapSize_Click">
+                    <MenuItem.Icon><Image Source="pack://application:,,,/Assets/Icons/scenario.png" Width="16" Height="16"/></MenuItem.Icon>
+                </MenuItem>
+                <MenuItem Header="Árbol Tecnológico y Habilidades (Techtree)..." Click="BtnOpenScenarioTechtree_Click">
+                    <MenuItem.Icon><Image Source="pack://application:,,,/Assets/Icons/constants.png" Width="16" Height="16"/></MenuItem.Icon>
+                </MenuItem>
+                <MenuItem Header="Propiedades de Mejoras (Upgrades)..." Click="BtnOpenScenarioUpgrades_Click">
+                    <MenuItem.Icon><Image Source="pack://application:,,,/Assets/Icons/constants.png" Width="16" Height="16"/></MenuItem.Icon>
+                </MenuItem>
+                <MenuItem Header="Tablas de Unidades e Ítems Aleatorios..." Click="BtnOpenScenarioRandomTables_Click">
+                    <MenuItem.Icon><Image Source="pack://application:,,,/Assets/Icons/tab_units.png" Width="16" Height="16"/></MenuItem.Icon>
+                </MenuItem>
             </MenuItem>
             <MenuItem Header="_Avanzado">
+                <MenuItem Header="Copiar Bloque de Terreno (8×8 en cursor)" Click="BtnCopyTerrainBlock_Click"/>
+                <MenuItem Header="Pegar Bloque de Terreno en cursor" Click="BtnPasteTerrainBlock_Click"/>
+                <Separator/>
                 <MenuItem Header="Constantes de Juego (Gameplay Constants)..." Click="BtnOpenGameplayConstants_Click">
                     <MenuItem.Icon><Image Source="pack://application:,,,/Assets/Icons/constants.png" Width="16" Height="16"/></MenuItem.Icon>
                 </MenuItem>

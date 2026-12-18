@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Numerics;
 using System.Text;
+using System.Threading.Tasks;
 using War3Net.Build.Common;
 using War3Net.Build.Environment;
 using War3Net.Build.Extensions;
@@ -95,6 +96,627 @@ public static class MapShadowAndMinimapService
         int shdW = cellsW * 4;
         int shdH = cellsH * 4;
         return new byte[shdW * shdH];
+    }
+
+    public sealed record ShadowBakeStats(
+        int Width,
+        int Height,
+        int ShadowedSubcells,
+        int TerrainShadowedSubcells,
+        int DoodadMeshCount,
+        Vector3 SunDirection);
+
+    /// <summary>
+    /// Authentic Warcraft III 1.27b "Calculate Shadows and Save Map" baker for war3map.shd (1-bit 0x00/0xFF, 4x4 subcells/tile).
+    /// Reads the tileset's real DNC*Terrain.mdx sun direction, raymarches terrain + cliff heights from war3map.w3e,
+    /// and raycasts actual MDX GEOS meshes of static doodads/trees from war3map.doo.
+    /// Never bakes live PlacedUnits (units/buildings use their own BLP shadow decals in WC3).
+    /// </summary>
+    public static byte[] CalculateShadowMapShd(
+        MapProject project,
+        WarcraftBaseDataService? baseData,
+        BlpIconService? blpService,
+        out ShadowBakeStats stats,
+        Action<int, string>? onProgress = null)
+    {
+        var t = project.Terrain;
+        int gridW = Math.Max(2, t.GridWidth);
+        int gridH = Math.Max(2, t.GridHeight);
+        int cellsW = gridW - 1;
+        int cellsH = gridH - 1;
+        int shdW = cellsW * 4;
+        int shdH = cellsH * 4;
+        var shd = new byte[shdW * shdH];
+
+        onProgress?.Invoke(5, "Leyendo dirección solar real (DNC*Terrain.mdx)...");
+        Vector3 sunDir = ResolveTilesetSunDirection(project, blpService);
+        if (sunDir.Z < 0.08f)
+            sunDir = Vector3.Normalize(new Vector3(sunDir.X, sunDir.Y, 0.35f));
+
+        // 1. Build exact corner heights (groundHeight + effectiveLayer - 2) matching WC3 / WE 1.27b
+        var heights = new float[gridW * gridH];
+        float maxMapZ = float.MinValue;
+        float minMapZ = float.MaxValue;
+        bool hasHeights = t.GroundHeights != null && t.GroundHeights.GetLength(0) >= gridW && t.GroundHeights.GetLength(1) >= gridH;
+        bool hasLayers = t.CliffLevels != null && t.CliffLevels.GetLength(0) >= gridW && t.CliffLevels.GetLength(1) >= gridH;
+        bool hasRamps = t.RampFlags != null && t.RampFlags.GetLength(0) >= gridW && t.RampFlags.GetLength(1) >= gridH;
+
+        for (int y = 0; y < gridH; y++)
+        {
+            for (int x = 0; x < gridW; x++)
+            {
+                float gh = hasHeights ? t.GroundHeights![x, y] : 0f;
+                float effLayer = hasLayers ? t.CliffLevels![x, y] : 2f;
+                if (hasRamps && t.RampFlags![x, y] && hasLayers)
+                {
+                    int myL = t.CliffLevels![x, y];
+                    bool hasHigherRamp = false;
+                    for (int dy = -1; dy <= 1 && !hasHigherRamp; dy++)
+                    {
+                        for (int dx = -1; dx <= 1; dx++)
+                        {
+                            int nx = x + dx, ny = y + dy;
+                            if (nx >= 0 && nx < gridW && ny >= 0 && ny < gridH &&
+                                t.RampFlags![nx, ny] && t.CliffLevels![nx, ny] > myL)
+                            {
+                                hasHigherRamp = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (hasHigherRamp) effLayer += 0.5f;
+                }
+                float z = gh + (effLayer - 2f) * 128f;
+                heights[y * gridW + x] = z;
+                if (z > maxMapZ) maxMapZ = z;
+                if (z < minMapZ) minMapZ = z;
+            }
+        }
+
+        float ox = t.OffsetX;
+        float oy = t.OffsetY;
+        float maxWx = ox + cellsW * 128f;
+        float maxWy = oy + cellsH * 128f;
+
+        float SampleTerrainZ(float wx, float wy)
+        {
+            float fx = (wx - ox) / 128f;
+            float fy = (wy - oy) / 128f;
+            int x0 = Math.Clamp((int)MathF.Floor(fx), 0, gridW - 2);
+            int y0 = Math.Clamp((int)MathF.Floor(fy), 0, gridH - 2);
+            float tx = Math.Clamp(fx - x0, 0f, 1f);
+            float ty = Math.Clamp(fy - y0, 0f, 1f);
+            float h00 = heights[y0 * gridW + x0];
+            float h10 = heights[y0 * gridW + x0 + 1];
+            float h01 = heights[(y0 + 1) * gridW + x0];
+            float h11 = heights[(y0 + 1) * gridW + x0 + 1];
+            return (h00 * (1f - tx) + h10 * tx) * (1f - ty) + (h01 * (1f - tx) + h11 * tx) * ty;
+        }
+
+        // 2. Terrain & cliff self-shadowing raymarch
+        onProgress?.Invoke(18, "Trazando sombras de relieve y acantilados (war3map.w3e)...");
+        float horizLen = MathF.Sqrt(sunDir.X * sunDir.X + sunDir.Y * sunDir.Y);
+        if (horizLen > 1e-4f && (maxMapZ - minMapZ) > 8f)
+        {
+            const float stepWorld = 32f;
+            float dxStep = (sunDir.X / horizLen) * stepWorld;
+            float dyStep = (sunDir.Y / horizLen) * stepWorld;
+            float dzStep = (sunDir.Z / horizLen) * stepWorld;
+            int maxSteps = Math.Clamp((int)MathF.Ceiling((maxMapZ - minMapZ) / MathF.Max(1f, dzStep)) + 2, 1, 256);
+
+            Parallel.For(0, shdH, sy =>
+            {
+                float wy = oy + (sy + 0.5f) * 32f;
+                int rowOff = sy * shdW;
+                for (int sx = 0; sx < shdW; sx++)
+                {
+                    float wx = ox + (sx + 0.5f) * 32f;
+                    float baseZ = SampleTerrainZ(wx, wy);
+                    float rx = wx + dxStep;
+                    float ry = wy + dyStep;
+                    float rz = baseZ + 8f + dzStep;
+                    for (int step = 0; step < maxSteps; step++)
+                    {
+                        if (rz > maxMapZ || rx < ox || rx > maxWx || ry < oy || ry > maxWy)
+                            break;
+                        if (SampleTerrainZ(rx, ry) > rz)
+                        {
+                            shd[rowOff + sx] = 0xFF;
+                            break;
+                        }
+                        rx += dxStep;
+                        ry += dyStep;
+                        rz += dzStep;
+                    }
+                }
+            });
+        }
+
+        int terrainShadowed = 0;
+        for (int i = 0; i < shd.Length; i++)
+            if (shd[i] == 0xFF) terrainShadowed++;
+
+        // 3. Static Doodad / Tree MDX GEOS mesh raycasting (never PlacedUnits!)
+        onProgress?.Invoke(50, "Cargando geometría MDX de árboles y decorados...");
+        var meshCache = new Dictionary<string, MdxTriangleMesh?>(StringComparer.OrdinalIgnoreCase);
+        var overrideModelMap = BuildDoodadModelOverrideMap(project);
+        string tilesetKey = t.Tileset.ToString();
+
+        var casters = new List<(W3PlacedDoodad Doodad, MdxTriangleMesh Mesh, float EffSx, float EffSy, float EffSz)>();
+        foreach (var d in project.PlacedDoodads)
+        {
+            if (d.Flags == 0 || d.Life == 0 || string.IsNullOrWhiteSpace(d.Rawcode))
+                continue;
+
+            var meta = baseData?.GetBaseObject(d.Rawcode);
+            if (!ShouldDoodadCastBakedShadow(d, meta, overrideModelMap))
+                continue;
+
+            string? mdxPath = ResolveDoodadMdxPath(d, meta, overrideModelMap);
+            if (string.IsNullOrWhiteSpace(mdxPath))
+                continue;
+
+            if (!meshCache.TryGetValue(mdxPath, out var mesh))
+            {
+                byte[]? mdxBytes = blpService?.FindRawFileBytes(mdxPath, project, tilesetKey);
+                if (mdxBytes == null && project.RawMpqFiles.TryGetValue(mdxPath, out var mapMdx))
+                    mdxBytes = mapMdx;
+                mesh = mdxBytes != null ? ParseMdxGeosetTriangles(mdxBytes) : null;
+                meshCache[mdxPath] = mesh;
+            }
+            if (mesh == null || mesh.Triangles.Length == 0)
+                continue;
+
+            float sx = d.Scale > 0.01f ? d.Scale : 1f;
+            float sy = d.ScaleY > 0.01f ? d.ScaleY : sx;
+            float sz = d.ScaleZ > 0.01f ? d.ScaleZ : sx;
+            if (!d.IsDestructible && MathF.Abs(sx - sy) > 1e-5f)
+            {
+                float c = MathF.Cos(d.AngleRadians);
+                float s = MathF.Sin(d.AngleRadians);
+                float wxS = MathF.Sqrt((sx * c) * (sx * c) + (sy * s) * (sy * s));
+                float wyS = MathF.Sqrt((sx * s) * (sx * s) + (sy * c) * (sy * c));
+                sx = wxS;
+                sy = wyS;
+            }
+            casters.Add((d, mesh, sx, sy, sz));
+        }
+
+        onProgress?.Invoke(65, $"Proyectando sombras reales de {casters.Count} decorados/árboles...");
+        float invSunZ = 1f / MathF.Max(0.08f, sunDir.Z);
+
+        Parallel.For(0, casters.Count, idx =>
+        {
+            var (d, mesh, sx, sy, sz) = casters[idx];
+            float cosA = MathF.Cos(d.AngleRadians);
+            float sinA = MathF.Sin(d.AngleRadians);
+            float baseZ = SampleTerrainZ(d.X, d.Y);
+            float dzOrigin = MathF.Abs(d.Z) > 0.001f ? d.Z : baseZ;
+
+            Vector3 Xform(Vector3 v)
+            {
+                float lx = v.X * sx;
+                float ly = v.Y * sy;
+                float lz = v.Z * sz;
+                return new Vector3(
+                    d.X + lx * cosA - ly * sinA,
+                    d.Y + lx * sinA + ly * cosA,
+                    dzOrigin + lz);
+            }
+
+            var verts = mesh.Vertices;
+            var tris = mesh.Triangles;
+            for (int ti = 0; ti + 2 < tris.Length; ti += 3)
+            {
+                var v0 = Xform(verts[tris[ti]]);
+                var v1 = Xform(verts[tris[ti + 1]]);
+                var v2 = Xform(verts[tris[ti + 2]]);
+
+                // Project triangle vertices along -sunDir onto minimum local ground plane to bound subcells tightly
+                float refGround = MathF.Min(baseZ, minMapZ);
+                float t0 = MathF.Max(0f, (v0.Z - refGround) * invSunZ);
+                float t1 = MathF.Max(0f, (v1.Z - refGround) * invSunZ);
+                float t2 = MathF.Max(0f, (v2.Z - refGround) * invSunZ);
+
+                float p0x = v0.X - sunDir.X * t0, p0y = v0.Y - sunDir.Y * t0;
+                float p1x = v1.X - sunDir.X * t1, p1y = v1.Y - sunDir.Y * t1;
+                float p2x = v2.X - sunDir.X * t2, p2y = v2.Y - sunDir.Y * t2;
+
+                float triMinX = MathF.Min(MathF.Min(v0.X, MathF.Min(v1.X, v2.X)), MathF.Min(p0x, MathF.Min(p1x, p2x)));
+                float triMaxX = MathF.Max(MathF.Max(v0.X, MathF.Max(v1.X, v2.X)), MathF.Max(p0x, MathF.Max(p1x, p2x)));
+                float triMinY = MathF.Min(MathF.Min(v0.Y, MathF.Min(v1.Y, v2.Y)), MathF.Min(p0y, MathF.Min(p1y, p2y)));
+                float triMaxY = MathF.Max(MathF.Max(v0.Y, MathF.Max(v1.Y, v2.Y)), MathF.Max(p0y, MathF.Max(p1y, p2y)));
+
+                int sMinX = Math.Clamp((int)MathF.Floor((triMinX - ox) / 32f), 0, shdW - 1);
+                int sMaxX = Math.Clamp((int)MathF.Ceiling((triMaxX - ox) / 32f), 0, shdW - 1);
+                int sMinY = Math.Clamp((int)MathF.Floor((triMinY - oy) / 32f), 0, shdH - 1);
+                int sMaxY = Math.Clamp((int)MathF.Ceiling((triMaxY - oy) / 32f), 0, shdH - 1);
+
+                var edge1 = v1 - v0;
+                var edge2 = v2 - v0;
+                var hVec = Vector3.Cross(sunDir, edge2);
+                float det = Vector3.Dot(edge1, hVec);
+                if (MathF.Abs(det) < 1e-6f) continue;
+                float invDet = 1f / det;
+
+                for (int syIdx = sMinY; syIdx <= sMaxY; syIdx++)
+                {
+                    int rowOff = syIdx * shdW;
+                    float py = oy + (syIdx + 0.5f) * 32f;
+                    for (int sxIdx = sMinX; sxIdx <= sMaxX; sxIdx++)
+                    {
+                        if (shd[rowOff + sxIdx] == 0xFF) continue;
+                        float px = ox + (sxIdx + 0.5f) * 32f;
+                        float pz = SampleTerrainZ(px, py) + 2f;
+                        var sVec = new Vector3(px - v0.X, py - v0.Y, pz - v0.Z);
+                        float u = invDet * Vector3.Dot(sVec, hVec);
+                        if (u < 0f || u > 1f) continue;
+                        var qVec = Vector3.Cross(sVec, edge1);
+                        float v = invDet * Vector3.Dot(sunDir, qVec);
+                        if (v < 0f || u + v > 1f) continue;
+                        float hitT = invDet * Vector3.Dot(edge2, qVec);
+                        if (hitT > 1.5f)
+                        {
+                            shd[rowOff + sxIdx] = 0xFF;
+                        }
+                    }
+                }
+            }
+        });
+
+        int totalShadowed = 0;
+        for (int i = 0; i < shd.Length; i++)
+            if (shd[i] == 0xFF) totalShadowed++;
+
+        stats = new ShadowBakeStats(shdW, shdH, totalShadowed, terrainShadowed, casters.Count, sunDir);
+        onProgress?.Invoke(100, $"Sombras calculadas ({totalShadowed:N0} subceldas, {casters.Count:N0} modelos MDX).");
+        return shd;
+    }
+
+    private sealed record MdxTriangleMesh(Vector3[] Vertices, int[] Triangles);
+
+    /// <summary>
+    /// Resolves the authentic directional sun vector (pointing toward the sun, Z > 0)
+    /// from the map's tileset DNC*Terrain.mdx via UI\WorldEditData.txt [TerrainLights].
+    /// </summary>
+    public static Vector3 ResolveTilesetSunDirection(MapProject project, BlpIconService? blpService)
+    {
+        // Measured Lordaeron DNCLordaeronTerrain.mdx sun vector fallback
+        var fallback = Vector3.Normalize(new Vector3(-0.675f, -0.406f, 0.616f));
+        if (blpService == null)
+            return fallback;
+
+        try
+        {
+            char envChar = project.Terrain.Tileset;
+            if (project.MapInfo != null && project.MapInfo.LightEnvironment != Tileset.Unspecified)
+            {
+                char le = (char)project.MapInfo.LightEnvironment;
+                if (char.IsLetter(le)) envChar = char.ToUpperInvariant(le);
+            }
+            string envKey = char.ToUpperInvariant(envChar).ToString();
+
+            string dncPath = @"Environment\DNC\DNCLordaeron\DNCLordaeronTerrain\DNCLordaeronTerrain.mdx";
+            var wedBytes = blpService.FindRawFileBytes(@"UI\WorldEditData.txt", project);
+            if (wedBytes != null && wedBytes.Length > 0)
+            {
+                string wedText = Encoding.UTF8.GetString(wedBytes);
+                bool inTerrainLights = false;
+                foreach (var rawLine in wedText.Split('\n'))
+                {
+                    var line = rawLine.Trim();
+                    if (line.Length == 0 || line.StartsWith("//") || line.StartsWith(";")) continue;
+                    if (line.StartsWith("["))
+                    {
+                        inTerrainLights = line.Equals("[TerrainLights]", StringComparison.OrdinalIgnoreCase);
+                        continue;
+                    }
+                    if (!inTerrainLights) continue;
+                    int eq = line.IndexOf('=');
+                    if (eq > 0 && line.Substring(0, eq).Trim().Equals(envKey, StringComparison.OrdinalIgnoreCase))
+                    {
+                        dncPath = line.Substring(eq + 1).Trim().Replace(".mdl", ".mdx", StringComparison.OrdinalIgnoreCase);
+                        break;
+                    }
+                }
+            }
+
+            var dncBytes = blpService.FindRawFileBytes(dncPath, project);
+            if (dncBytes != null)
+            {
+                var parsed = ExtractDncSunDirection(dncBytes);
+                if (parsed.HasValue)
+                    return parsed.Value;
+            }
+        }
+        catch
+        {
+            // Fall back to Lordaeron DNC sun vector
+        }
+        return fallback;
+    }
+
+    /// <summary>
+    /// Extracts the directional light's sun vector (pointing toward the sun, Z > 0)
+    /// from a binary Warcraft III DNC*Terrain.mdx LITE chunk (KGRT quaternion).
+    /// </summary>
+    public static Vector3? ExtractDncSunDirection(byte[] mdxBytes)
+    {
+        if (mdxBytes == null || mdxBytes.Length < 16)
+            return null;
+        if (mdxBytes[0] != 'M' || mdxBytes[1] != 'D' || mdxBytes[2] != 'L' || mdxBytes[3] != 'X')
+            return null;
+
+        int p = 4;
+        while (p + 8 <= mdxBytes.Length)
+        {
+            string tag = Encoding.ASCII.GetString(mdxBytes, p, 4);
+            p += 4;
+            int chunkSize = BitConverter.ToInt32(mdxBytes, p);
+            p += 4;
+            int chunkEnd = Math.Min(mdxBytes.Length, p + Math.Max(0, chunkSize));
+
+            if (tag == "LITE")
+            {
+                while (p + 8 <= chunkEnd)
+                {
+                    int lightStart = p;
+                    int lightSize = BitConverter.ToInt32(mdxBytes, p);
+                    int lightEnd = Math.Min(chunkEnd, lightStart + Math.Max(8, lightSize));
+                    p += 4;
+
+                    int nodeStart = p;
+                    int nodeSize = BitConverter.ToInt32(mdxBytes, p);
+                    int nodeEnd = Math.Min(lightEnd, nodeStart + Math.Max(96, nodeSize));
+                    p += 4 + 80 + 12; // name[80], objectId, parentId, flags
+
+                    Quaternion? kgrtQuat = null;
+                    while (p + 16 <= nodeEnd)
+                    {
+                        string trTag = Encoding.ASCII.GetString(mdxBytes, p, 4);
+                        if (trTag != "KGTR" && trTag != "KGRT" && trTag != "KGSC")
+                            break;
+                        p += 4;
+                        int keyCount = BitConverter.ToInt32(mdxBytes, p); p += 4;
+                        int interp = BitConverter.ToInt32(mdxBytes, p); p += 4;
+                        p += 4; // globalSeqId
+                        int comps = trTag == "KGRT" ? 4 : 3;
+                        int valsPerKey = interp > 1 ? comps * 3 : comps;
+                        for (int k = 0; k < keyCount && p + 4 + valsPerKey * 4 <= nodeEnd; k++)
+                        {
+                            p += 4; // time
+                            if (trTag == "KGRT" && k == 0)
+                            {
+                                float qx = BitConverter.ToSingle(mdxBytes, p);
+                                float qy = BitConverter.ToSingle(mdxBytes, p + 4);
+                                float qz = BitConverter.ToSingle(mdxBytes, p + 8);
+                                float qw = BitConverter.ToSingle(mdxBytes, p + 12);
+                                kgrtQuat = new Quaternion(qx, qy, qz, qw);
+                            }
+                            p += valsPerKey * 4;
+                        }
+                    }
+
+                    p = nodeEnd;
+                    int lightType = p + 4 <= lightEnd ? BitConverter.ToInt32(mdxBytes, p) : 0;
+                    if (lightType == 1 && kgrtQuat.HasValue)
+                    {
+                        var q = kgrtQuat.Value;
+                        var dir = new Vector3(
+                            2f * (q.X * q.Z + q.W * q.Y),
+                            2f * (q.Y * q.Z - q.W * q.X),
+                            1f - 2f * (q.X * q.X + q.Y * q.Y));
+                        if (dir.LengthSquared() > 1e-6f)
+                        {
+                            dir = Vector3.Normalize(dir);
+                            if (dir.Z < 0f) dir = -dir;
+                            return dir;
+                        }
+                    }
+                    p = lightEnd;
+                }
+            }
+            p = chunkEnd;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Parses LOD-0 vertices (VRTX) and triangle indices (PVTX) from a binary Warcraft III MDX GEOS chunk.
+    /// </summary>
+    private static MdxTriangleMesh? ParseMdxGeosetTriangles(byte[] mdxBytes)
+    {
+        if (mdxBytes == null || mdxBytes.Length < 16)
+            return null;
+        if (mdxBytes[0] != 'M' || mdxBytes[1] != 'D' || mdxBytes[2] != 'L' || mdxBytes[3] != 'X')
+            return null;
+
+        var allVerts = new List<Vector3>();
+        var allTris = new List<int>();
+        int p = 4;
+        while (p + 8 <= mdxBytes.Length)
+        {
+            string tag = Encoding.ASCII.GetString(mdxBytes, p, 4);
+            p += 4;
+            int chunkSize = BitConverter.ToInt32(mdxBytes, p);
+            p += 4;
+            int chunkEnd = Math.Min(mdxBytes.Length, p + Math.Max(0, chunkSize));
+
+            if (tag == "GEOS")
+            {
+                while (p + 4 <= chunkEnd)
+                {
+                    int geosStart = p;
+                    int geosSize = BitConverter.ToInt32(mdxBytes, p);
+                    if (geosSize < 8) break;
+                    int geosEnd = Math.Min(chunkEnd, geosStart + geosSize);
+                    p += 4;
+
+                    Vector3[]? gVerts = null;
+                    ushort[]? gIndices = null;
+                    while (p + 8 <= geosEnd)
+                    {
+                        string sub = Encoding.ASCII.GetString(mdxBytes, p, 4);
+                        p += 4;
+                        if (sub == "VRTX")
+                        {
+                            int cnt = BitConverter.ToInt32(mdxBytes, p); p += 4;
+                            if (cnt > 0 && p + cnt * 12 <= geosEnd)
+                            {
+                                gVerts = new Vector3[cnt];
+                                for (int i = 0; i < cnt; i++)
+                                {
+                                    gVerts[i] = new Vector3(
+                                        BitConverter.ToSingle(mdxBytes, p),
+                                        BitConverter.ToSingle(mdxBytes, p + 4),
+                                        BitConverter.ToSingle(mdxBytes, p + 8));
+                                    p += 12;
+                                }
+                            }
+                            else break;
+                        }
+                        else if (sub == "NRMS")
+                        {
+                            int cnt = BitConverter.ToInt32(mdxBytes, p); p += 4 + cnt * 12;
+                        }
+                        else if (sub == "PTYP" || sub == "PCNT")
+                        {
+                            int cnt = BitConverter.ToInt32(mdxBytes, p); p += 4 + cnt * 4;
+                        }
+                        else if (sub == "PVTX")
+                        {
+                            int cnt = BitConverter.ToInt32(mdxBytes, p); p += 4;
+                            if (cnt > 0 && p + cnt * 2 <= geosEnd)
+                            {
+                                gIndices = new ushort[cnt];
+                                for (int i = 0; i < cnt; i++)
+                                {
+                                    gIndices[i] = BitConverter.ToUInt16(mdxBytes, p);
+                                    p += 2;
+                                }
+                            }
+                            else break;
+                        }
+                        else if (sub == "GNDX")
+                        {
+                            int cnt = BitConverter.ToInt32(mdxBytes, p); p += 4 + cnt;
+                        }
+                        else if (sub == "MTGC" || sub == "MATS")
+                        {
+                            int cnt = BitConverter.ToInt32(mdxBytes, p); p += 4 + cnt * 4;
+                        }
+                        else
+                        {
+                            break;
+                        }
+                    }
+
+                    if (gVerts != null && gIndices != null && gIndices.Length >= 3)
+                    {
+                        int baseIdx = allVerts.Count;
+                        allVerts.AddRange(gVerts);
+                        for (int i = 0; i + 2 < gIndices.Length; i += 3)
+                        {
+                            int i0 = gIndices[i], i1 = gIndices[i + 1], i2 = gIndices[i + 2];
+                            if (i0 < gVerts.Length && i1 < gVerts.Length && i2 < gVerts.Length)
+                            {
+                                allTris.Add(baseIdx + i0);
+                                allTris.Add(baseIdx + i1);
+                                allTris.Add(baseIdx + i2);
+                            }
+                        }
+                    }
+                    p = geosEnd;
+                }
+            }
+            p = chunkEnd;
+        }
+
+        return allTris.Count >= 3 ? new MdxTriangleMesh(allVerts.ToArray(), allTris.ToArray()) : null;
+    }
+
+    private static Dictionary<string, (string? ModelPath, int? NumVar, string? Shadow)> BuildDoodadModelOverrideMap(MapProject project)
+    {
+        var map = new Dictionary<string, (string?, int?, string?)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in project.Objects)
+        {
+            if (entry.Category != W3ObjectCategory.Doodads && entry.Category != W3ObjectCategory.Destructables)
+                continue;
+            string? modelPath = null;
+            int? numVar = null;
+            string? shadow = null;
+            foreach (var f in entry.Fields)
+            {
+                if (f.FieldId.Equals("dfil", StringComparison.OrdinalIgnoreCase) || f.FieldId.Equals("bfil", StringComparison.OrdinalIgnoreCase))
+                    modelPath = f.RawValue;
+                else if ((f.FieldId.Equals("dvar", StringComparison.OrdinalIgnoreCase) || f.FieldId.Equals("bvar", StringComparison.OrdinalIgnoreCase)) && int.TryParse(f.RawValue, out int nv))
+                    numVar = nv;
+                else if (f.FieldId.Equals("dshd", StringComparison.OrdinalIgnoreCase) || f.FieldId.Equals("bshd", StringComparison.OrdinalIgnoreCase))
+                    shadow = f.RawValue;
+            }
+            if (modelPath != null || numVar != null || shadow != null)
+                map[entry.Rawcode] = (modelPath, numVar, shadow);
+        }
+        return map;
+    }
+
+    private static bool ShouldDoodadCastBakedShadow(
+        W3PlacedDoodad d,
+        BaseObjectMetadata? meta,
+        Dictionary<string, (string? ModelPath, int? NumVar, string? Shadow)> overrides)
+    {
+        string? shdVal = null;
+        if (overrides.TryGetValue(d.Rawcode, out var ov) && !string.IsNullOrWhiteSpace(ov.Shadow))
+            shdVal = ov.Shadow;
+        else if (meta != null && meta.DefaultFields.TryGetValue("shadow", out var dfShd))
+            shdVal = dfShd;
+
+        if (!string.IsNullOrWhiteSpace(shdVal))
+        {
+            var s = shdVal.Trim();
+            if (s == "0" || s == "_" || s == "-" || s.Equals("false", StringComparison.OrdinalIgnoreCase))
+                return false;
+            return true;
+        }
+
+        if (d.IsDestructible && meta != null && meta.DefaultFields.TryGetValue("occh", out var occhStr) &&
+            float.TryParse(occhStr, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float occh) &&
+            occh > 0f)
+        {
+            return true;
+        }
+        return false;
+    }
+
+    private static string? ResolveDoodadMdxPath(
+        W3PlacedDoodad d,
+        BaseObjectMetadata? meta,
+        Dictionary<string, (string? ModelPath, int? NumVar, string? Shadow)> overrides)
+    {
+        string? raw = null;
+        int numVar = 1;
+        if (overrides.TryGetValue(d.Rawcode, out var ov))
+        {
+            if (!string.IsNullOrWhiteSpace(ov.ModelPath)) raw = ov.ModelPath;
+            if (ov.NumVar.HasValue && ov.NumVar.Value > 0) numVar = ov.NumVar.Value;
+        }
+        if (string.IsNullOrWhiteSpace(raw) && meta != null)
+            raw = meta.ModelFile;
+        if (numVar == 1 && meta != null && meta.DefaultFields.TryGetValue("numVar", out var nvStr) && int.TryParse(nvStr, out int nv) && nv > 0)
+            numVar = nv;
+
+        if (string.IsNullOrWhiteSpace(raw))
+            return null;
+
+        var clean = raw.Trim().Replace('/', '\\');
+        if (clean.EndsWith(".mdl", StringComparison.OrdinalIgnoreCase) || clean.EndsWith(".mdx", StringComparison.OrdinalIgnoreCase))
+            clean = clean.Substring(0, clean.Length - 4);
+        if (numVar > 1)
+        {
+            int varIdx = Math.Clamp(d.Variation, 0, numVar - 1);
+            return $"{clean}{varIdx}.mdx";
+        }
+        return clean + ".mdx";
     }
 
     /// <summary>
